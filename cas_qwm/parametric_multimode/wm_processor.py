@@ -1,4 +1,6 @@
 from collections import defaultdict
+from itertools import product
+from math import comb
 from collections.abc import Sequence
 from functools import cached_property, lru_cache, reduce
 from operator import mul
@@ -725,19 +727,26 @@ class WMProcessor:
             to_left=to_left, _head=new_head, _tail=_tail
         )
 
-    def _mn_modes(self, n, degenerate):
+    def _mn_modes(self, n, degenerate, part=0):
         """
-        (explicit weak-mode pairs, renaming of the single-mode weak-field operators) of n
-        asserted modes, one of them degenerate if `degenerate`.
+        (explicit weak-mode pairs, renaming of the single-mode weak-field operators, name of the
+        degenerate mode) of n asserted modes, one of them degenerate if `degenerate`.
+        `part`: 0 all modes asserted; 1 / 2 the other modes kept in the multimode sums, with the
+        single-mode operators taken as the first asserted mode / kept as one of the other modes.
         """
         n1, n2 = self.a[0].names
-        if n == 1 and not degenerate:
-            return ((n1, n2),), {}
+        if not part and n == 1 and not degenerate:
+            return ((n1, n2),), {}, None
         pairs = tuple((Symbol(f'{n1}_{k}'), Symbol(f'{n2}_{k}'))
                       for k in range(1, n + 1 - degenerate))
-        if degenerate:
-            return pairs, {n2: n1}
-        return pairs, dict(zip((n1, n2), pairs[0])) if pairs else {}
+        dn = (Symbol(f'{n1}_0') if part else n1) if degenerate else None
+        if part == 2:
+            rep = {}
+        elif degenerate:
+            rep = {n2: n1} if dn == n1 else {n1: dn, n2: dn}
+        else:
+            rep = dict(zip((n1, n2), pairs[0])) if pairs else {}
+        return pairs, rep, dn
 
     def _mn_sums(self, expr) -> list:
         """The multimode sums over the weak modes in expr (nm included)."""
@@ -746,35 +755,40 @@ class WMProcessor:
                if not isinstance(x, MultimodeNum) or x.name in (n1, n2)]
         return res + [nm] if expr.has(nm) else res
 
-    def _mn_parts(self, x, n=1, degenerate=False) -> list:
+    def _mn_parts(self, x, n=1, degenerate=False, part=0) -> list:
         """
         Per-mode terms of the multimode sum x (or nm) over the n asserted modes, the degenerate
         one first, entering via Σ(a_1 a_2) -> a_1**2/2, Σ(1 + N_1 + N_2) -> N_1 + 1/2,
-        Σ(N_j + d) -> (N_1 + d)/2, n_m -> 1/2.
+        Σ(N_j + d) -> (N_1 + d)/2, n_m -> 1/2; with `part`, x itself (the other modes) last.
         """
         n1, n2 = self.a[0].names
+        pairs, _, dn = self._mn_modes(n, degenerate, part)
         parts = [S.One if x == nm else x.mode_expr.xreplace({n1: m1, n2: m2})
-                 for m1, m2 in self._mn_modes(n, degenerate)[0]]
+                 for m1, m2 in pairs]
         if degenerate:
-            bn = BosonNum(n1)
+            bn = BosonNum(dn)
             if x == nm:
                 d = S.Half
             elif isinstance(x, MultimodeCOP):
-                d = BosonOp(n1, x.annih1) * BosonOp(n1, x.annih2) / 2
+                d = BosonOp(dn, x.annih1) * BosonOp(dn, x.annih2) / 2
             elif isinstance(x, MultimodeNum2):
                 d = bn + S.Half
             else:
                 d = (bn + x.displacement) / 2
             parts.insert(0, d)
+        if part:
+            parts.append(x)
         return parts
 
-    def _mn_expr(self, expr, n=1, degenerate=False):
+    def _mn_expr(self, expr, n=1, degenerate=False, part=0):
         """Expression with the multimode sums taken over n explicit modes (see WMWrapper.assert_mode_number)."""
         sub = {x: (x.mode_expr if isinstance(x, MultimodeNum) and x.name not in self.a[0].names
-                   else Add(*self._mn_parts(x, n, degenerate)))
+                   else Add(*self._mn_parts(x, n, degenerate, part)))
                for x in expr.atoms(MultimodeNum, MultimodeNum2, MultimodeCOP)}
-        sub[nm] = Add(*self._mn_parts(nm, n, degenerate))
-        return expr.xreplace({**sub, **self._mn_modes(n, degenerate)[1]})
+        sub[nm] = Add(*self._mn_parts(nm, n, degenerate, part))
+        rep = self._mn_modes(n, degenerate, part)[1]
+        guard = {x: Dummy(commutative=x.is_commutative) for x in sub}
+        return expr.xreplace(guard).xreplace(rep).xreplace({d: sub[x] for x, d in guard.items()})
 
     def _mn_monomials(self, t):
         """(coefficient, [multimode sums with multiplicity]) of a tail polynomial in the sums."""
@@ -792,14 +806,15 @@ class WMProcessor:
         return [(c.xreplace(back), [x for x, e in zip(sums, mon) for _ in range(e)])
                 for mon, c in poly.terms()]
 
-    def _mn_split(self, k, v: PF, n, degenerate, mismatch, rep=False) -> PF:
+    def _mn_split(self, k, v: PF, n, degenerate, mismatch, rep=False, part=0) -> list:
         """
-        _mn_key(k) * _mn_pf(v) with the phase mismatch pm taken per asserted mode (see
-        WMWrapper.assert_mode_number); `rep`: v is under a single-mode key.
+        (remaining key, PF) terms of _mn_key_terms(k) * _mn_pf(v) with the phase mismatch pm
+        taken per asserted mode (see WMWrapper.assert_mode_number); the remaining modes keep pm.
+        `rep`: v is under a single-mode key.
         """
         weak = self.a[0].names
         key_sums = 0 if isinstance(k, BosonOp) else sum(k[1:])
-        first = {pm: mismatch[0]} if mismatch else {}
+        first = {pm: mismatch[0]} if mismatch and part != 2 else {}
         err = ValueError('Per-mode phase mismatch: a term depending on the mismatch involves more '
                          'than one mode (several multimode sums, or a sum and single-mode '
                          'weak-field operators)')
@@ -822,22 +837,51 @@ class WMProcessor:
                     split[(bs, fs)].append((c, sums[0] if sums else None))
                 else:
                     raise err
-        res = [self._mn_key(k, n, degenerate) * self._mn_pf(pf_add(*plain), n, degenerate)] if plain else []
+        res = []
+        if plain:
+            pv = self._mn_pf(pf_add(*plain), n, degenerate, part)
+            res = [(rk, kp * pv) for rk, kp in self._mn_key_terms(k, n, degenerate, part)]
         if split:
-            parts = {x: self._mn_parts(x, n, degenerate)
+            parts = {x: self._mn_parts(x, n, degenerate, part)
                      for cs in split.values() for _, x in cs if x is not None}
-            keys = (self._mn_parts(self.a[k[0]], n, degenerate) if key_sums else None)
+            keys = (self._mn_parts(self.a[k[0]], n, degenerate, part) if key_sums else None)
             for u, dk in enumerate(mismatch):
                 tab = {e: Add(*(c.xreplace({pm: dk}) * (parts[x][u] if x is not None else 1) for c, x in cs))
                        for e, cs in split.items()}
                 key = PF.from_val(keys[u]) if keys else PF1
-                res.append(key * self._mn_pf(PF({e: t for e, t in tab.items() if t != 0}), n, degenerate))
-        return pf_add(*res) if res else PF0
+                res.append(((None,), key * self._mn_pf(PF({e: t for e, t in tab.items() if t != 0}),
+                                                       n, degenerate, part)))
+            if part:
+                tab = {e: Add(*(c * (1 if x is None else x) for c, x in cs)) for e, cs in split.items()}
+                res.append((k if key_sums else (None,), PF({e: t for e, t in tab.items() if t != 0})))
+        return res
 
-    def _mn_pf(self, p: PF, n=1, degenerate=False) -> PF:
+    @lru_cache(maxsize=None)
+    def _mn_key_terms(self, k, n=1, degenerate=False, part=0) -> tuple:
+        """
+        (remaining key, PF) terms of a multimode exponent tuple k with its sums split into the
+        asserted modes and, with `part`, the remaining ones (each block expanded binomially).
+        """
+        i, *exps = k
+        if not exps:
+            return (((None,), PF1),)
+        ex = [PF.from_val(Add(*(ps[:-1] if part else ps)))
+              for ps in (self._mn_parts(self.a[c], n, degenerate, part) for c in (0, 1))]
+        out = defaultdict(list)
+        for js in product(*((range(int(e) + 1) if part else (int(e),)) for e in exps)):
+            res, c = PF1, 1
+            for b, (e, j) in enumerate(zip(exps, js)):
+                if j:
+                    c *= comb(int(e), j)
+                    res = res * ex[int(i) ^ (b & 1)] ** j
+            if res:
+                out[_tdz(i, [e - j for e, j in zip(exps, js)])].append(res * c)
+        return tuple((rk, s) for rk, ps in out.items() if (s := pf_add(*ps)))
+
+    def _mn_pf(self, p: PF, n=1, degenerate=False, part=0) -> PF:
         """`_mn_expr` of a PF (tails, npf and the weak-field patterns of its table keys)."""
-        p = p.apply(lambda e: self._mn_expr(e, n, degenerate), on_npf=True)
-        rep = self._mn_modes(n, degenerate)[1]
+        p = p.apply(lambda e: self._mn_expr(e, n, degenerate, part), on_npf=True)
+        rep = self._mn_modes(n, degenerate, part)[1]
         if not any(b.name in rep for bs, _ in p.table for b in bs):
             return p
         terms = [PF(npf=p.npf)] if p.npf != 0 else []
@@ -848,19 +892,9 @@ class WMProcessor:
             terms.append(PF({(bs, fs): t}))
         return pf_add(*terms)
 
-    @lru_cache(maxsize=None)
-    def _mn_key(self, k, n=1, degenerate=False) -> PF:
-        """`_mn_expr` of a dict key (BosonOp or multimode tuple) as a PF."""
-        if isinstance(k, BosonOp):
-            return PF({((k.xreplace(self._mn_modes(n, degenerate)[1]),), ()): S.One})
-        i, *exps = k
-        if not exps:
-            return PF1
-        res = PF1
-        for e in exps:
-            res = res * PF.from_val(self._mn_expr(self.a[i], n, degenerate))**e
-            i = not i
-        return res
+    def _mn_op(self, b: BosonOp, n=1, degenerate=False, part=0) -> PF:
+        """A single-mode key b of the asserted modes as a PF."""
+        return PF({((b.xreplace(self._mn_modes(n, degenerate, part)[1]),), ()): S.One})
 
     def _dr_prep(self, d: dict, order=S.Infinity):
         """

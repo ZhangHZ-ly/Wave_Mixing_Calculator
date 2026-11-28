@@ -462,7 +462,8 @@ Each wrapper records the order up to which it is accurate (`order`; $+\infty$ fo
 | `eval_vacuum(vac_modes)` | (Partial) expectation value with the given weak modes (`'a_1'`, `'a_2'`, …) in vacuum. |
 | `eval_coherent(order=0)` | Expectation value with the driving field in a coherent state $\lvert \alpha\rangle$ (`alpha_0` or `alpha_2`). |
 | `seeded_separate(mode=1, vac_c=True, observed=False)` | (Partial) expectation value with one separate weak mode in the coherent state $\lvert \beta_j\rangle$ (the global symbol `beta_j`, $j$ the mode index). `mode`: the seeded mode (down-conversion: `1` the signal, `0` a degenerate mode; state transfer: `1` the signal, `0` the pump; FWM: the signal). `vac_c`: its partner in vacuum, otherwise in its own coherent state. `observed=True`: the single-mode operators of the expression are the seeded mode. The rest of each multimode sum keeps $n_m$ modes. |
-| `assert_mode_number(n=1, degenerate=False, mismatch=None)` | Replaces the multimode sums by $n$ explicit mode pairs ($n_m = n$), e.g. $\sum a_1 a_2 \to \sum_{k=1}^n a_{1,k} a_{2,k}$. Names: for $n = 1$ the modes keep the names `a_1`, `a_2`; otherwise they are `a_1_k`, `a_2_k` ($k = 1, \dots, n$), and the single-mode operators of the expression become those of $k = 1$; $n = 0$ leaves no mode in the sums. `degenerate=True` (down-conversion): one of the $n$ modes is a degenerate mode `a_1` (signal = idler), which is then the single-mode one, and the others are `a_1_k`, `a_2_k` ($k = 1, \dots, n - 1$). `mismatch` $= (\Delta k_1, \Delta k_2, \dots)$: a phase mismatch per non-degenerate pair (a degenerate mode keeps $\Delta k$). **With `TWMSolver(mismatch=True)`, `mismatch` only applies to the solutions up to order $1$ and to expressions linear in their sums** (it raises an error otherwise). Take single-mode products (`*`) after the conversion. |
+| `assert_mode_number(n=1, degenerate=False, mismatch=None, partially=False, observed=True)` | Replaces the multimode sums by $n$ explicit mode pairs ($n_m = n$), e.g. $\sum a_1 a_2 \to \sum_{k=1}^n a_{1,k} a_{2,k}$. Names: for $n = 1$ the modes keep the names `a_1`, `a_2`; otherwise they are `a_1_k`, `a_2_k` ($k = 1, \dots, n$), and the single-mode operators of the expression become those of $k = 1$; $n = 0$ leaves no mode in the sums. `degenerate=True` (down-conversion): one of the $n$ modes is a degenerate mode `a_1` (signal = idler), which is then the single-mode one, and the others are `a_1_k`, `a_2_k` ($k = 1, \dots, n - 1$). `mismatch` $= (\Delta k_1, \Delta k_2, \dots)$: a phase mismatch per non-degenerate pair (a degenerate mode keeps $\Delta k$). **With `TWMSolver(mismatch=True)`, `mismatch` only applies to the solutions up to order $1$ and to expressions linear in their sums** (it raises an error otherwise). Take single-mode products (`*`) after the conversion. `partially=True` keeps the sums over the other modes ($n_m$ of them) and names the explicit modes `a_1_k`, `a_2_k` ($k = 1, \dots, n$) for every $n$, a degenerate one `a_1_0`; the single-mode operators of the expression become the first explicit mode (the degenerate one if any); with `observed=False` they keep the names `a_1`, `a_2` as one of the $n_m$ remaining modes. |
+| `eval_state(fock=None, seeds=None)` | Expectation value over the explicit modes of `assert_mode_number(n, partially=True)`: `fock` is a normalised `FockState` of some of them (any superposition or entangled state), `seeds` $=$ `{mode: β}` puts others in coherent states, and the rest are in vacuum. The other modes stay in the sums (e.g. for `eval_vacuum`). A degenerate mode can only be observed through products taken after the conversion. |
 | `diff(*symbols, gc=None)` | Derivative (w.r.t. time or gain). |
 | `apply(f, on_npf=False)` | Apply `f` to every number-operator coefficient. |
 | `h.bch(a, n)` | Term $\frac{(it)^n}{n!}[h,[h,\dots[h,a]]]$ of the series $e^{iht} a e^{-iht}$, `h` being a Hamiltonian such as `solver.hamiltonian`; the series is in powers of $t$ (truncate a term in orders with `expand(order)`). |
@@ -482,6 +483,24 @@ n_m*N_(a_0)*sinh(_t*χ*sqrt(N_(a_0)))*N_(a_0)**(-1)*sinh(_t*χ*sqrt(N_(a_0)))
 ```
 
 The last result is the pump depletion $\langle \hat N_0(t)\rangle = |\alpha_0|^2 - n_m \sinh^2(\chi t |\alpha_0|)$.
+
+Two explicit pairs in an entangled state, with the other $n_m$ pairs in vacuum:
+
+```python
+>>> from sympy import sqrt
+>>> from cas_qwm import FockState
+>>> a0, a1, a2 = s.get_sol(0)
+>>> u = a1.assert_mode_number(2, partially=True)           # a_1(t) of the first explicit pair
+>>> psi = FockState(['a_1_1', 'a_1_2', 'a_2_1', 'a_2_2'], [], {(1, 0, 0, 1): 1/sqrt(2), (0, 1, 1, 0): 1/sqrt(2)})
+>>> psi
+FockState(a_1_1, a_1_2, a_2_1, a_2_2):
+    sqrt(2)/2 |1, 0, 0, 1>
+  + sqrt(2)/2 |0, 1, 1, 0>
+>>> (u.adjoint() * u).eval_state(fock=psi).eval_vacuum(['a_1', 'a_2']).expr
+3*sinh(_t*χ*sqrt(N_(a_0)))**2/2 + cosh(_t*χ*sqrt(N_(a_0)))**2/2
+```
+
+`seeded_separate` is the case $n = 1$ with coherent `seeds`.
 
 The same evolution as a series in $t$, from the solver's Hamiltonian:
 
@@ -567,9 +586,9 @@ Numerical evolution of given input states under the down-conversion Hamiltonian 
 | `degenerate(n=0, mismatch=0)` | One degenerate mode (signal = idler) with its input $\lvert n\rangle$. |
 | `collective(n_modes, mismatch=0)` | `n_modes` pairs in vacuum with a common $\Delta k$, evaluated together (any number of modes at the cost of one). |
 
-**Names.** `Layout(processor, chains)` names the modes of the explicit chains (`pair`, `degenerate`) for the symbolic framework: the first one is `a_1`, `a_2` (`a_1` if degenerate), the others `a_1_k`, `a_2_k` ($k = 1, 2, \dots$). The multimode sums $\sum$ run over all chains, with $n_m$ the number of collective modes (the explicit modes are added to it, as in `seeded_separate`).
+**Names.** `Layout(processor, chains, observed=True)` names the modes of the explicit chains as `assert_mode_number(n, partially=True, observed)` does: the pairs `a_1_k`, `a_2_k` ($k = 1, 2, \dots$ in their order), a degenerate mode `a_1_0`. The single-mode operators `a_1`, `a_2` of the processor are the degenerate mode, or else the first pair; with `observed=False` they are the first pair itself, which keeps the names `a_1`, `a_2`. In an expression in multimode notation the sums $\sum$ run over all chains; after `assert_mode_number(n, partially=True, observed)` ($n$ the number of numbered explicit chains) they run over the collective chains, plus the pair `a_1`, `a_2` with `observed=False`, and $n_m$ is their number of modes.
 
-**Input.** `initial_state(layout, fock=None, seeds=None)` gives the input arguments of `Evolution`: `fock` is a `FockState` of the drive `a_0` and the explicit modes (default: their vacuum), `seeds` puts explicit modes in coherent states, e.g. `{'a_1': 2.0}`. Drive photons given in `fock` add to the drive of the evaluation.
+**Input.** `initial_state(layout, fock=None, seeds=None)` gives the input arguments of `Evolution`: `fock` is a `FockState` of the drive `a_0` and the explicit modes (default: their vacuum), `seeds` puts explicit modes in coherent states, e.g. `{'a_1_1': 2.0}`. Drive photons given in `fock` add to the drive of the evaluation.
 
 **Evolution.**
 
@@ -594,8 +613,8 @@ Operators can also be built directly from `K_plus(c)`, `K_minus(c)`, `K_0(c)`, `
 >>> p = TWMSolver().processor
 >>> ops = p.init_ops
 >>> chains = [pair(mismatch=0.2), collective(20, mismatch=0.2)]
->>> lay = Layout(p, chains)                    # a_1, a_2: the pair; Σ: the pair + 20 modes
->>> E = Evolution(chains, nlc=1e-3, t=15, **initial_state(lay, seeds={'a_1': 1.0}))
+>>> lay = Layout(p, chains)                    # a_1_1, a_2_1 (= a_1, a_2): the pair; Σ: the pair + 20 modes
+>>> E = Evolution(chains, nlc=1e-3, t=15, **initial_state(lay, seeds={'a_1_1': 1.0}))
 >>> E.expect(observable(ops['a_1'], lay), alpha=100)           # <a_1(t)>, g = 1.5
 (0.998083...-1.498262...j)
 >>> E.expect(observable(ops['a_1'].adjoint() @ ops['a_1'], lay), alpha=100)   # <Σ N_1(t)>
@@ -604,10 +623,10 @@ Operators can also be built directly from `K_plus(c)`, `K_minus(c)`, `K_0(c)`, `
 array([0.308502..., 0.213338..., 0.147527...])
 
 >>> lay = Layout(p, [pair()])
->>> psi = FockState(['a_0', 'a_1', 'a_2'], [], {(100, 1, 0): 1})
+>>> psi = FockState(['a_0', 'a_1_1', 'a_2_1'], [], {(100, 1, 0): 1})
 >>> E = Evolution([pair()], nlc=0.02, t=1, **initial_state(lay, psi))
 >>> to_fock(E, lay)
-FockState(a_0, a_1, a_2):
+FockState(a_0, a_1_1, a_2_1):
     0.961036 |100, 1, 0>
   - 0.268359j |99, 2, 1>
   - 0.064584 |98, 3, 2>

@@ -1,3 +1,4 @@
+import re
 import copy
 from collections import defaultdict
 from functools import lru_cache
@@ -63,7 +64,7 @@ def _as_processor(dc) -> WMProcessor:
     from .wm_solver import twm_processors  # deferred: wm_solver imports this module
     return twm_processors[bool(dc)]
 
-# ---- coherent seeding of one mode pair (see WMWrapper._eval_seeded) ----
+# ---- averages over explicit weak modes (see WMWrapper.eval_state) ----
 # A single-mode operator word is a tuple of (kind, e): kind 0 = b^e, 1 = b†^e, 2 = N_b^e.
 
 def _pat_word(b) -> list:
@@ -278,10 +279,14 @@ class WMWrapper:
         """Leading perturbative order of the expression (S.Infinity if it vanishes)."""
         if self._lo is None:
             lo_pf = self.processor.pe.lo_order_pf
-            pfs = (self.dict_repr.values() if self.b_left is None
-                   else (v for d in self.dict_repr.values() for v in d.values()))
-            self._lo = min((lo_pf(v) for v in pfs), default=S.Infinity)
+            self._lo = min((lo_pf(v) for v in self._leaves()), default=S.Infinity)
         return self._lo
+
+    def _leaves(self):
+        """The PFs of the dict representation."""
+        if self.b_left is None:
+            return self.dict_repr.values()
+        return (v for d in self.dict_repr.values() for v in d.values())
 
     @property
     def rel_order(self):
@@ -579,12 +584,12 @@ class WMWrapper:
         its partner mode in another coherent state or in vacuum.
 
         :param mode: The subscript of the seeded mode. For parametric down-conversion and FWM,
-        the signal is seeeded by default, and 0 indicates that the degenerate mode is seeded.
+        the signal is seeded by default, and 0 indicates that the degenerate mode is seeded.
 
         :param vac_c: The coupled mode is in vacuum (True) or in its coherent state |β_k> (False);
         no effect for a degenerate seed.
 
-        :param observed: Whethre the single-mode weak-field operators of the expression
+        :param observed: Whether the single-mode weak-field operators of the expression
         are the seeded modes themselves.
 
         After assert_mode_number(1) there is no multimode sum left: with `observed`, the weak modes
@@ -597,154 +602,17 @@ class WMWrapper:
             raise ValueError(f'The seeded mode must be 0 or 1, not {mode}')
         index = lambda n: int(str(n).rsplit('_', 1)[-1])
         names = p.a[0].names
-        if p.dc and mode == 0:  # degenerate seed of amplitude beta_1
-            return self._eval_seeded({names[0]: betas[1]}, observed, degenerate=True)
+        deg = p.dc and mode == 0  # degenerate seed of amplitude beta_1
+        w = self.assert_mode_number(1, deg, partially=True, observed=observed)
+        if deg:
+            return w.eval_state(seeds={f'{names[0]}_0': betas[1]})
         # down-conversion / four-wave mixing: the signal (index 1); state transfer: index `mode`
         seeded = next(n for n in names if index(n) == mode)
         coupled = next(n for n in names if n != seeded)
-        amps = {seeded: betas[index(seeded)], coupled: S.Zero if vac_c else betas[index(coupled)]}
-        return self._eval_seeded(amps, observed)
-
-    def _eval_seeded(self, amps: dict, observed: bool = False, degenerate: bool = False) -> 'WMWrapper':
-        """
-        Coherent average over the seeded mode pair b of the two weak fields (see
-        seeded_separate): `amps` maps the weak-mode names (Symbols, as in p.a[0].names) to their amplitudes (0: vacuum);
-        with `degenerate`, both weak fields share the single seeded mode, of the amplitude
-        of the first name.
-        """
-        p = self.processor
-        names = p.a[0].names
-        # word slots of the seeded modes: one per weak field, or a single degenerate one
-        slot = dict.fromkeys(names, 0) if degenerate else {n: j for j, n in enumerate(names)}
-        n_slots = 1 if degenerate else 2
-        beta = ((next(iter(amps.values()), S.Zero),) if degenerate
-                else tuple(amps.get(n, S.Zero) for n in names))
-        nbs = tuple(Dummy('N_b') for _ in range(n_slots))
-        # annihilation flags of the two modes in each COP a[0], a[1]
-        cop_flags = [(cop.annih1, cop.annih2) for cop in p.a]
-        half = S.Half
-
-        def _split(m):
-            """Replacement of a multimode number by the rest + its b part (as N_b dummies)."""
-            if isinstance(m, MultimodeNum):
-                if m.name not in slot:
-                    return m
-                if degenerate:  # Σ(N_j + d) -> (N_b + d)/2
-                    return m + half * (nbs[0] + m.displacement)
-                return m + nbs[slot[m.name]] + m.displacement
-            n1, n2 = m.names
-            if degenerate:  # Σ(1 + N_1 + N_2) -> N_b + 1/2
-                return m + nbs[0] + half
-            if m.parity:  # Σ(N_2 - N_1)
-                return m + nbs[slot[n2]] - nbs[slot[n1]]
-            return m + 1 + nbs[slot[n1]] + nbs[slot[n2]]  # Σ(1 + N_1 + N_2)
-
-        def _tail_terms(t):
-            """{(k_1, ...): coefficient} of a tail as a polynomial in the N_b dummies."""
-            subs = {m: _split(m) for m in t.atoms(MultimodeNum, MultimodeNum2)}
-            if observed:
-                for bn in t.atoms(BosonNum):
-                    if bn.name in slot:
-                        if degenerate:
-                            raise ValueError('A degenerate seed can only be observed through '
-                                             'single weak-field operators, not their products')
-                        subs[bn] = nbs[slot[bn.name]]
-            t = t.xreplace(subs)
-            if not t.has(*nbs):
-                return {(0,) * n_slots: t}
-            # the number operators of the tail commute: commuting dummies for Poly
-            cm = {o: Dummy() for o in t.atoms(MultimodeNum, MultimodeNum2, BosonNum)}
-            back = {d: o for o, d in cm.items()}
-            try:
-                terms = Poly(t.xreplace(cm), *nbs).terms()
-            except PolynomialError:
-                raise ValueError('The seeded mode enters the expression non-polynomially')
-            return {mon: c.xreplace(back) for mon, c in terms}
-
-        def _cop_splits(k):
-            """(coefficient, rest key, words of the b parts per slot) of a COP key."""
-            if k == (None,):
-                yield S.One, k, tuple([] for _ in range(n_slots))
-                return
-            i, *exps = k
-            blocks = []
-            for e in exps:
-                blocks.append((int(i), int(e)))
-                i = not i
-            for js in product(*(range(e + 1) for _, e in blocks)):
-                c = S.One
-                words = tuple([] for _ in range(n_slots))
-                for (ci, e), j in zip(blocks, js):
-                    c *= comb(e, j)
-                    if degenerate:  # Σ(a_1 a_2) -> b²/2
-                        c *= half ** j
-                    for m in (0, 1):
-                        words[slot[names[m]]].append((0 if cop_flags[ci][m] else 1, j))
-                yield c, _tdz(k[0], [e - j for (_, e), j in zip(blocks, js)]), words
-
-        def _seed_dict(d: dict, key_words) -> dict:
-            """
-            Seeded average of a {COP key: PF} dict; key_words = (left, right) words per slot
-            of the averaged single-mode key.
-            """
-            kl, kr = key_words
-            tables, npfs = defaultdict(lambda: defaultdict(list)), defaultdict(list)
-            for k, v in d.items():
-                splits = list(_cop_splits(k))
-                # (patterns, fermion patterns, tail, whether it is the non-pattern part)
-                entries = [(bs, fs, t, False) for (bs, fs), t in v.table.items()]
-                if v.npf != 0:
-                    entries.append(((), (), v.npf, True))
-                for bs, fs, t, is_npf in entries:
-                    pat_words, rest_bs = tuple([] for _ in range(n_slots)), []
-                    for b in bs:
-                        if observed and getattr(b, 'name', None) in slot:
-                            if degenerate:
-                                raise ValueError('A degenerate seed can only be observed through '
-                                                 'single weak-field operators, not their products')
-                            pat_words[slot[b.name]].extend(_pat_word(b))
-                        else:
-                            rest_bs.append(b)
-                    if is_npf and observed and any(getattr(b, 'name', None) in slot
-                                                   for b in t.atoms(BosonOp, BosonPat)):
-                        raise ValueError('Seeded single-mode operators in a non-pattern part')
-                    poly = _tail_terms(t)
-                    for c, rest_k, cop_words in splits:
-                        for mon, coeff in poly.items():
-                            avg = c
-                            for m in range(n_slots):
-                                word = _compact(kl[m] + cop_words[m] + pat_words[m]
-                                                + [(2, mon[m])] + kr[m])
-                                avg = avg * _seed_avg(word, beta[m])
-                                if avg == 0:
-                                    break
-                            if avg == 0:
-                                continue
-                            if is_npf:
-                                npfs[rest_k].append(avg * coeff)
-                            else:
-                                tables[rest_k][(tuple(rest_bs), fs)].append(avg * coeff)
-            out = {}
-            for rk in set(tables) | set(npfs):
-                pv = PF({key: s for key, ts in tables[rk].items() if (s := Add(*ts)) != 0},
-                        Add(*npfs[rk]))
-                if pv:
-                    out[rk] = pv
-            return out
-
-        empty = tuple([] for _ in range(n_slots))
-        if self.b_left is None:
-            return WMWrapper(p, _seed_dict(self.dict_repr, (empty, empty)), None, self.order, False)
-        if not observed:
-            res = {b: sd for b, d in self.dict_repr.items() if (sd := _seed_dict(d, (empty, empty)))}
-            return WMWrapper(p, res, self.b_left if res else None, self.order, False)
-        # the observed single-mode key is a seeded mode: it is averaged with the rest
-        parts = []
-        for b, d in self.dict_repr.items():
-            kw = tuple([] for _ in range(n_slots))
-            kw[slot[b.name]].append((0 if b.is_annihilation else 1, 1))
-            parts.append(_seed_dict(d, (kw, empty) if self.b_left else (empty, kw)))
-        return WMWrapper(p, _merge_dicts(parts), None, self.order, False)
+        seeds = {f'{seeded}_1': betas[index(seeded)]}
+        if not vac_c:
+            seeds[f'{coupled}_1'] = betas[index(coupled)]
+        return w.eval_state(seeds=seeds)
 
     @property
     def expr(self) -> Expr:
@@ -756,13 +624,20 @@ class WMWrapper:
             return Add(*(b * p._d_expr(d) for b, d in self.dict_repr.items()))
         return Add(*(p._d_expr(d) * b for b, d in self.dict_repr.items()))
 
-    def assert_mode_number(self, n: int = 1, degenerate=False, mismatch=None) -> 'WMWrapper':
+    def assert_mode_number(self, n: int = 1, degenerate=False, mismatch=None, partially=False,
+                           observed=True) -> 'WMWrapper':
         """
         Takes the multimode sums over n explicit weak-mode pairs (n_m = n), returning a
         single-mode WMWrapper. For n = 1 the modes keep their names (a_1, a_2); otherwise
         they are a_1_k, a_2_k (k = 1, 2, ...), and the single-mode weak-field operators are
         those of k = 1. n = 0 leaves no mode in the sums (the single-mode operators are kept,
         e.g. for the modes seeded by seeded_separate).
+
+        partially=True keeps the multimode sums over the other modes (n_m of them) and names
+        the n explicit modes a_1_k, a_2_k for every n (a degenerate one a_1_0); the single-mode
+        weak-field operators are the explicit k = 1 (or the degenerate mode). Their states are
+        then given by eval_state. With observed=False, the single-mode operators keep their names
+        (a_1, a_2) as one of the n_m modes of the remaining sums.
 
         degenerate=True (dc only, n >= 1) makes one of the n modes degenerate (signal = idler
         = a_1, H = χ (a_0† a_1² + a_0 a_1†²) / 2), which is also the single-mode one:
@@ -785,6 +660,7 @@ class WMWrapper:
         couple the mismatches of different modes, which a common Δk cannot represent. The
         modes keep their own frames (rotated by exp(∓i Δk_k t / 2), see TWMSolver).
         """
+        part = (1 if observed else 2) if partially else 0
         n = int(n)
         if n < 0:
             raise ValueError('The mode number must be a nonnegative integer')
@@ -796,22 +672,103 @@ class WMWrapper:
                 raise ValueError(f'{n - deg} phase mismatches expected, got {len(mismatch)}')
             if deg:
                 mismatch = (pm, *mismatch)
+        if deg and part == 1:
+            weak = set(p.a[0].names)
+            if any(b.name in weak for v in self._leaves() for bs, _ in v.table for b in bs) or any(
+                    x.name in weak for v in self._leaves() for t in v.table.values() for x in t.atoms(BosonNum)):
+                raise ValueError('A degenerate mode can only be observed through single weak-field operators, '
+                                 'not their products; take the products after assert_mode_number(partially=True)')
 
-        def _conv(k, v, rep=False) -> PF:
+        def _terms(k, v, rep=False):
             if mismatch is None:
-                return p._mn_key(k, n, deg) * p._mn_pf(v, n, deg)
-            return p._mn_split(k, v, n, deg, mismatch, rep)
+                pv = p._mn_pf(v, n, deg, part)
+                return [(rk, kp * pv) for rk, kp in p._mn_key_terms(k, n, deg, part)]
+            return p._mn_split(k, v, n, deg, mismatch, rep, part)
 
-        def _dict_mn(d: dict, rep=False) -> PF:
-            return pf_add(*(_conv(k, v, rep) for k, v in d.items()))
+        def _dict_mn(d: dict, rep=False, kb=None, left=True) -> dict:
+            out = defaultdict(list)
+            for k, v in d.items():
+                for rk, pv in _terms(k, v, rep):
+                    out[rk].append(pv if kb is None else kb * pv if left else pv * kb)
+            return {rk: s for rk, ps in out.items() if (s := pf_add(*ps))}
 
         if self.b_left is None:
-            pf_res = _dict_mn(self.dict_repr)
-        elif self.b_left:
-            pf_res = pf_add(*(p._mn_key(b, n, deg) * _dict_mn(d, True) for b, d in self.dict_repr.items()))
+            res, b_left = _dict_mn(self.dict_repr), None
+        elif part == 2:
+            res = {b: rd for b, d in self.dict_repr.items() if (rd := _dict_mn(d, True))}
+            b_left = self.b_left if res else None
         else:
-            pf_res = pf_add(*(_dict_mn(d, True) * p._mn_key(b, n, deg) for b, d in self.dict_repr.items()))
-        return WMWrapper(p, pf_res.apply(bn_simp), None, self.order, False)
+            res = _merge_dicts([_dict_mn(d, True, p._mn_op(b, n, deg, part), self.b_left)
+                                for b, d in self.dict_repr.items()])
+            b_left = None
+        return WMWrapper(p, res, b_left, self.order, False).apply(bn_simp)
+
+    def eval_state(self, fock=None, seeds=None) -> 'WMWrapper':
+        """
+        Expectation value over the explicit weak modes of assert_mode_number(n, partially=True):
+        `fock` is a normalized FockState of some of them, `seeds` ({mode: β}) puts others in
+        coherent states, and the rest are in vacuum. The other multimode sums are kept.
+        """
+        p = self.processor
+        pat = re.compile('|'.join(rf'{n}_\d+' for n in p.a[0].names))
+        is_ex = lambda name: pat.fullmatch(str(name)) is not None
+        _name = lambda m: Symbol(m) if isinstance(m, str) else m if isinstance(m, Symbol) else m.name
+        seeds = {_name(m): sympify(b) for m, b in (seeds or {}).items()}
+        f_modes = set(fock.boson_modes) if fock is not None else set()
+        if fock is not None and fock.fermion_modes:
+            raise ValueError('The state of the explicit weak modes has no fermion modes')
+        if f_modes & set(seeds):
+            raise ValueError(f'The modes {f_modes & set(seeds)} are given both a Fock and a coherent state')
+        if (bad := [m for m in f_modes | set(seeds) if not is_ex(m)]):
+            raise ValueError(f'{bad} are not explicit weak modes (see assert_mode_number(partially=True))')
+        norm = fock.inner_prod(fock) if fock is not None else S.One
+
+        @lru_cache(maxsize=None)
+        def _f_avg(bs, nums):
+            t = Mul(*(BosonNum(m) ** e for m, e in nums))
+            return fock.operate(PF({(bs, ()): t})).inner_prod(fock) / norm
+
+        def _avg(v: PF) -> PF:
+            if v.npf != 0 and any(is_ex(getattr(b, 'name', '')) for b in v.npf.atoms(BosonOp, BosonPat)):
+                raise ValueError('Explicit weak modes in a non-pattern part')
+            table = defaultdict(list)
+            for (bs, fs), t in v.table.items():
+                ex, rest = defaultdict(list), []
+                for b in bs:
+                    (ex[b.name] if is_ex(b.name) else rest).append(b)
+                nums = sorted((x for x in t.atoms(BosonNum) if is_ex(x.name)), key=str)
+                if not ex and not nums:
+                    table[(bs, fs)].append(t)
+                    continue
+                cm = {o: Dummy() for o in t.atoms(MultimodeNum, MultimodeNum2, BosonNum)}
+                back = {d: o for o, d in cm.items()}
+                try:
+                    terms = Poly(t.xreplace(cm), *(cm[x] for x in nums)).terms() if nums else [((), t)]
+                except PolynomialError:
+                    raise ValueError('An explicit weak mode enters the expression non-polynomially')
+                for mon, c in terms:
+                    e_of = {x.name: e for x, e in zip(nums, mon) if e}
+                    avg, f_bs, f_nums = S.One, [], []
+                    for m in sorted(set(ex) | set(e_of), key=str):
+                        if m in f_modes:
+                            f_bs += ex.get(m, [])
+                            if m in e_of:
+                                f_nums.append((m, e_of[m]))
+                            continue
+                        word = [w for b in ex.get(m, []) for w in _pat_word(b)] + [(2, e_of.get(m, 0))]
+                        if (avg := avg * _seed_avg(_compact(word), seeds.get(m, S.Zero))) == 0:
+                            break
+                    if avg != 0 and (f_bs or f_nums):
+                        avg *= _f_avg(tuple(f_bs), tuple(f_nums))
+                    if avg != 0:
+                        table[(tuple(rest), fs)].append(avg * c.xreplace(back))
+            return PF({k: s for k, ts in table.items() if (s := Add(*ts)) != 0}, v.npf)
+
+        _d = lambda d: {k: a for k, v in d.items() if (a := _avg(v))}
+        if self.b_left is None:
+            return WMWrapper(p, _d(self.dict_repr), None, self.order, False)
+        res = {b: ad for b, d in self.dict_repr.items() if (ad := _d(d))}
+        return WMWrapper(p, res, self.b_left if res else None, self.order, False)
 
     def adjoint(self) -> 'WMWrapper':
         """Takes the Hermitian adjoint of the operator representation."""

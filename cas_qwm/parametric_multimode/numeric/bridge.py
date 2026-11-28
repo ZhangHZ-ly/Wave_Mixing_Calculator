@@ -15,15 +15,17 @@ __all__ = ['Layout', 'observable', 'initial_state', 'to_fock']
 class Layout:
     """
     Correspondence between the modes of a (down-conversion or FWM) processor and the chains of
-    an Evolution. The multimode sums Σ run over all the chains: a collective chain of n modes
-    adds n to n_m, an explicit chain adds its own term (like the separate mode of
-    seeded_separate, the rest keeps n_m; a degenerate mode enters through the degenerate map of
-    assert_mode_number). The single-mode operators a_1, a_2 of the processor act on the
-    explicit chain `single` (default: the first one); other explicit chains are named by
-    `names` {chain: (signal, idler) or name} (default: a_1_k, a_2_k, k = 1, 2, ...).
+    an Evolution, named as by assert_mode_number(n, partially=True, observed): the explicit pairs
+    a_1_k, a_2_k (k = 1, 2, ...), a degenerate mode a_1_0 (further ones a_1_0_2, ...); `names`
+    {chain: (signal, idler) or name} overrides them. The single-mode operators a_1, a_2 of the
+    processor act on the degenerate mode, or else on the first pair; with observed=False, they
+    are the first pair itself, which keeps the names a_1, a_2. The multimode sums Σ run over all
+    the chains, or, in an expression with numbered explicit modes, over the collective chains
+    (and the pair a_1, a_2 with observed=False); a degenerate mode enters through the degenerate
+    map of assert_mode_number.
     """
 
-    def __init__(self, processor, chains, single=None, names=None):
+    def __init__(self, processor, chains, names=None, observed=True):
         from ..wm_solver import fwm_processor  # deferred: wm_solver imports this package's parents
         if not processor.dc:
             raise ValueError('Only down-conversion and FWM processors have a numerical evolution')
@@ -32,23 +34,28 @@ class Layout:
         self.drive = processor.nd.name
         n1, n2 = processor.a[0].names
         explicit = [i for i, c in enumerate(self.chains) if c.explicit]
-        self.single = explicit[0] if single is None and explicit else single
+        degs = [i for i in explicit if self.chains[i].kind == 'degenerate']
         names = dict(names or {})
-        k = 0
+        pairs = [i for i in explicit if i not in degs]
+        self.unnumbered = None
+        if not observed:
+            if not pairs:
+                raise ValueError('observed=False needs a pair chain for the single-mode operators')
+            self.unnumbered = pairs.pop(0)
+            names.setdefault(self.unnumbered, (n1, n2))
         for i in explicit:
             if i not in names:
-                if i == self.single:
-                    names[i] = (n1, n2)
-                else:
-                    k += 1
-                    names[i] = (Symbol(f'{n1}_{k}'), Symbol(f'{n2}_{k}'))
+                names[i] = ((Symbol(f'{n1}_0' + (f'_{degs.index(i) + 1}' if degs.index(i) else '')),)
+                            if i in degs else (Symbol(f'{n1}_{pairs.index(i) + 1}'),
+                                               Symbol(f'{n2}_{pairs.index(i) + 1}')))
             nm_i = names[i] if isinstance(names[i], tuple) else (names[i],)
-            names[i] = tuple(sympify(x) for x in nm_i)[:1 if self.chains[i].kind == 'degenerate' else 2]
+            names[i] = tuple(sympify(x) for x in nm_i)[:1 if i in degs else 2]
         self.names = names
         self.modes = {x: (i, f) for i, ns in names.items() for f, x in enumerate(ns)}
-        if self.single is not None and self.chains[self.single].kind == 'degenerate':
-            self.modes[n2] = (self.single, 0)
-        self.n_m = sum(c.n for c in self.chains if not c.explicit)
+        self.explicit = set(self.modes) - set(names.get(self.unnumbered, ()))
+        self.single = self.unnumbered if not observed else degs[0] if degs else (explicit[0] if explicit else None)
+        if self.single is not None:
+            self.modes[n1], self.modes[n2] = (self.single, 0), (self.single, int(not degs))
 
     def factor(self, name, annihilation):
         """Op factor of the single-mode operator of `name`."""
@@ -67,49 +74,48 @@ def _pattern(layout, b):
     return [layout.factor(b.name, ann ^ bool(i & 1)) for i, e in enumerate(b.exps) for _ in range(int(e))]
 
 
-def _atom(layout, x):
+def _weight(layout, c):
+    return 0.5 if layout.chains[c].kind == 'degenerate' else 1
+
+
+def _atom(layout, x, sums):
     n1, n2 = layout.processor.a[0].names
     if x == nm:
-        return lambda grid, d, L: layout.n_m
+        return lambda grid, d, L: sum(_weight(layout, c) * layout.chains[c].n for c in sums)
     if isinstance(x, BosonNum):
         if x.name == layout.drive:
             return lambda grid, d, L: np.maximum(grid.drive(L), 0)
         c, f = layout.modes[x.name]
         return lambda grid, d, L: grid.numbers(d, c, f)
     if isinstance(x, MultimodeNum2):
-        return lambda grid, d, L: 2 * (grid.states + grid.k(d)).sum(1)
+        return lambda grid, d, L: 2 * (grid.states + grid.k(d))[:, list(sums)].sum(1)
     if isinstance(x, MultimodeNum) and x.name in (n1, n2):
         f, disp = int(x.name == n2), float(x.displacement)
 
         def mm(grid, d, L):
-            res = 0
-            for c, ch in enumerate(layout.chains):
-                w = 0.5 if ch.kind == 'degenerate' else 1
-                res = res + w * (grid.numbers(d, c, f) + disp * ch.n)
-            return res
+            return sum(_weight(layout, c) * (grid.numbers(d, c, f) + disp * layout.chains[c].n) for c in sums)
         return mm
     raise ValueError(f'{x} cannot be evaluated numerically')
 
 
-def _number_op(layout, x):
+def _number_op(layout, x, sums):
     n1, n2 = layout.processor.a[0].names
     if x == nm:
-        return layout.n_m * identity
+        return sum(_weight(layout, c) * layout.chains[c].n for c in sums) * identity
     if isinstance(x, BosonNum):
         if x.name == layout.drive:
             return N_0
         c, f = layout.modes[x.name]
         return (N_2 if f else N_1)(c)
     if isinstance(x, MultimodeNum2):
-        return sum(2 * K_0(c) for c in range(len(layout.chains)))
+        return sum(2 * K_0(c) for c in sums)
     if isinstance(x, MultimodeNum) and x.name in (n1, n2):
         f, disp = int(x.name == n2), float(x.displacement)
-        return sum((0.5 if ch.kind == 'degenerate' else 1) * ((N_2 if f else N_1)(c) + disp * ch.n)
-                   for c, ch in enumerate(layout.chains))
+        return sum(_weight(layout, c) * ((N_2 if f else N_1)(c) + disp * layout.chains[c].n) for c in sums)
     raise ValueError(f'{x} cannot be evaluated numerically')
 
 
-def _tail(layout, t, subs):
+def _tail(layout, t, subs, sums):
     t = sympify(t).xreplace(subs)
     atoms = [x for x in t.atoms(BosonNum, MultimodeNum, MultimodeNum2)] + ([nm] if t.has(nm) else [])
     ds = [Dummy() for _ in atoms]
@@ -123,7 +129,7 @@ def _tail(layout, t, subs):
     except PolynomialError:
         poly = None
     if poly is not None and all(c.is_number for c in poly.coeffs()):
-        ops = [_number_op(layout, x) for x in atoms]
+        ops = [_number_op(layout, x, sums) for x in atoms]
         res = 0
         for exps, c in poly.terms():
             term = complex(c) * identity
@@ -131,28 +137,28 @@ def _tail(layout, t, subs):
                 term = term * o ** e
             res = res + term
         return res
-    f, fs = lambdify(ds, t, 'numpy'), [_atom(layout, x) for x in atoms]
+    f, fs = lambdify(ds, t, 'numpy'), [_atom(layout, x, sums) for x in atoms]
     return diagonal(lambda grid, d, L: np.broadcast_to(f(*(g(grid, d, L) for g in fs)), (grid.dim,)))
 
 
-def _pf(layout, v, subs):
+def _pf(layout, v, subs, sums):
     res = 0
     for (bs, fs), t in v.table.items():
         if fs:
             raise ValueError('Fermion patterns have no numerical evolution here')
         ops = Op([(1, [x for b in bs for x in _pattern(layout, b)])])
-        res = res + ops * _tail(layout, t, subs)
+        res = res + ops * _tail(layout, t, subs, sums)
     if v.npf != 0:
-        res = res + _tail(layout, v.npf, subs)
+        res = res + _tail(layout, v.npf, subs, sums)
     return res
 
 
-def _key(layout, k):
+def _key(layout, k, sums):
     if isinstance(k, BosonOp):
         return Op([(1, [layout.factor(k.name, k.is_annihilation)])])
     res, (i, *exps) = identity, k
     for e in exps:
-        A = sum((K_minus(c) if layout.processor.a[i].annih1 else K_plus(c)) for c in range(len(layout.chains)))
+        A = sum((K_minus(c) if layout.processor.a[i].annih1 else K_plus(c)) for c in sums)
         res = res * A ** int(e)
         i = not i
     return res
@@ -161,17 +167,23 @@ def _key(layout, k):
 def observable(w, layout: Layout, subs=None) -> Op:
     """
     Op of a symbolic operator at t = 0 (WMWrapper, or what WMWrapper.from_val takes) in multimode
-    notation, on the chains of `layout`; subs gives the values of its other symbols.
+    notation, on the chains of `layout`, also after assert_mode_number(n, partially=True); subs
+    gives the values of its other symbols.
     """
     if not isinstance(w, WMWrapper):
         w = WMWrapper.from_val(w, layout.processor)
     subs = {sympify(k): sympify(v) for k, v in (subs or {}).items()}
-    dict_op = lambda d: sum(_key(layout, k) * _pf(layout, v, subs) for k, v in d.items())
+    names = {b.name for v in w._leaves() for bs, _ in v.table for b in bs} | {
+        x.name for v in w._leaves() for t in (*v.table.values(), v.npf) for x in sympify(t).atoms(BosonNum, BosonOp)}
+    partial = bool(names & layout.explicit)
+    sums = tuple(c for c, ch in enumerate(layout.chains)
+                 if not (partial and ch.explicit and c != layout.unnumbered))
+    dict_op = lambda d: sum(_key(layout, k, sums) * _pf(layout, v, subs, sums) for k, v in d.items())
     if w.b_left is None:
         return dict_op(w.dict_repr) + 0 * identity
     if w.b_left:
-        return sum(_key(layout, b) * dict_op(d) for b, d in w.dict_repr.items())
-    return sum(dict_op(d) * _key(layout, b) for b, d in w.dict_repr.items())
+        return sum(_key(layout, b, sums) * dict_op(d) for b, d in w.dict_repr.items())
+    return sum(dict_op(d) * _key(layout, b, sums) for b, d in w.dict_repr.items())
 
 
 def initial_state(layout: Layout, fock: FockState = None, seeds=None) -> dict:
