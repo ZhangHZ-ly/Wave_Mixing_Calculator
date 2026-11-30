@@ -47,6 +47,19 @@ function renderMath(latex, el) {
   katex.render(latex, el, { displayMode: true, throwOnError: false });
 }
 
+// Inline KaTeX HTML of a LaTeX text (the escaped text while KaTeX is not loaded)
+function katexInline(tex) {
+  return typeof katex !== 'undefined' ? katex.renderToString(tex, { throwOnError: false }) : escapeHtml(tex);
+}
+
+function setBadge(id, text, cls) {
+  const tag = document.getElementById(id);
+  if (tag) {
+    tag.className = `badge ${cls}`;
+    tag.textContent = text;
+  }
+}
+
 // POST a JSON body and return the parsed response; throws with the backend detail on failure
 async function postJson(url, body, errorMsg) {
   const res = await fetch(url, {
@@ -489,4 +502,25 @@ window.addEventListener('click', (e) => {
 function closeModal(id) {
   document.getElementById(id).classList.remove('active');
   activeEditItem = null;
+}
+
+function openModal(id) {
+  document.getElementById(id).classList.add('active');
+}
+
+// A modal answered by resolveModal(id, value): opens it and resolves with that value
+const modalResolvers = {};
+
+function awaitModal(id) {
+  return new Promise(resolve => {
+    modalResolvers[id] = resolve;
+    openModal(id);
+  });
+}
+
+function resolveModal(id, value) {
+  document.getElementById(id).classList.remove('active');
+  const resolve = modalResolvers[id];
+  delete modalResolvers[id];
+  if (resolve) resolve(value);
 }

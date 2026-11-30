@@ -23,7 +23,7 @@ All examples on this page were run with SymPy 1.14 from the repository root.
 - [Layer 2 — `cas_qwm.pattern_perturb`](#layer-2--cas_qwmpattern_perturb)
   - [`pf`](#pf--pattern_form) · [`PF`](#pf-class) · [`PE`](#pe--perturbative-expander) · [`perturb_rec`](#perturb_rec) · [`FockState`](#fockstate)
 - [Layer 3 — `cas_qwm.parametric_multimode`](#layer-3--cas_qwmparametric_multimode)
-  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric)
+  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--numericgrouped_evaluation)
 - [Two strong inputs — `cas_qwm.twm_dual_stimulated`](#two-strong-inputs--cas_qwmtwm_dual_stimulated)
   - [Method](#method) · [`TWMDualSolver`](#twmdualsolver) · [`exact_fock_apply`](#exact_fock_apply) · [Accuracy](#accuracy) · [Jacobi elliptic functions](#jacobi-elliptic-functions--cas_qwmjacobi) · [`dsolve_lame`](#elliptic-polynomial-algebra--cas_qwmjacobidsolve_lame) · [`elliptic_algebra`](#elliptic-pf-coefficients--cas_qwmjacobielliptic_algebra)
 - [Exported names](#exported-names)
@@ -634,6 +634,38 @@ FockState(a_0, a_1_1, a_2_1):
   ...
 ```
 
+### Grouped evaluation — `numeric.grouped_evaluation`
+
+Values of a SymPy expression over sequences of parameter values, in arrays ready for plotting (e.g. by matplotlib); it needs only NumPy and SymPy. The names are exported by `cas_qwm.parametric_multimode.numeric`, not by `cas_qwm`.
+
+| Function | Result |
+|---|---|
+| `curves(expr, x, assign, groups=(), fixed=None)` | `Curves`: the values at the points of the coordinate sequence `x`. `assign` gives the values of symbols at the points (`{symbol: sequence of len(x)}`), `groups` the grouping parameters `[(symbol, values), ...]` (one curve for each combination), `fixed` the other symbols `{symbol: value}`. |
+| `surface(expr, u, v, assign, fixed=None, polar=False)` | `Surface`: the values on the grid of the coordinate sequences `u`, `v` (`polar`: radius and angle). `assign` gives symbols in terms of the coordinates `U`, `V`, e.g. `{a: U, b: V}` or `{z: U + I*V}`. |
+
+| Attribute / method | Description |
+|---|---|
+| `Curves.x`, `.values`, `.groups` | Coordinates, values of shape (sizes of the groups..., `len(x)`), and `[(symbol, values), ...]`. |
+| `Surface.u`, `.v`, `.values`, `.function`, `.polar` | Coordinates, values of shape (`len(v)`, `len(u)`), the expression in `U`, `V`. |
+| `Surface.X`, `.Y` | Grid of the points in the plane (polar: $u\cos v$, $u\sin v$), e.g. for `plot_surface(X, Y, values.real)`. |
+| `Surface.section(start, end, n=400)` | `Curves` on the straight line from `start` $=(u, v)$ to `end`; x: $u$ (or $v$ on a line of constant $u$). |
+| `Surface.section(angle=θ, n=400)` | `Curves` of a polar surface on the line through the origin at angle $\theta$; x: the radius, negative for the angle $\theta + \pi$. |
+| `.to_dict(digits=None)`, `.from_dict(d)` | JSON-compatible dict (complex arrays as `re`, `im`, `shape`; the function of a surface as `srepr`); `Surface.to_dict(values=False)` leaves out the values. |
+
+```python
+>>> import numpy as np
+>>> from sympy import symbols, Symbol, sinh, exp, I
+>>> from cas_qwm.parametric_multimode.numeric import U, V, curves, surface
+>>> t, n = symbols('t n', real=True); z = Symbol('z')
+>>> c = curves(n * sinh(t)**2, np.linspace(0, 2, 5), {t: np.linspace(0, 2, 5)}, [(n, [1, 2])])
+>>> c.values.shape
+(2, 5)
+>>> s = surface(abs(z)**2 * sinh(t)**2, np.linspace(0, 2, 30), np.linspace(0, 2*np.pi, 60),
+...             {z: U * exp(I*V)}, {t: 1}, polar=True)
+>>> s.section(angle=0.5, n=5).x
+array([-2., -1.,  0.,  1.,  2.])
+```
+
 ---
 
 ## Two strong inputs — `cas_qwm.twm_dual_stimulated`
@@ -794,7 +826,7 @@ Every name below can be imported directly from `cas_qwm`.
 | `op_pattern` | `BosonNum`, `BosonPat`, `NumShift`, `apply_num_shift`, `FermionPat`, `UidCommutator`, `extract_modes`, `check_num`, `in_boson_num`, `mul_pattern`, `redo_mul` |
 | `pattern_perturb` | `BSC`, `FSC`, `PF`, `pf`, `pf_add`, `PF0`, `PF1`, `PE`, `perturb_rec`, `FockState` |
 | `parametric_multimode` | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
-| `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use) |
+| `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use); `curves`, `surface`, `Curves`, `Surface`, `U`, `V` only from `cas_qwm.parametric_multimode.numeric` |
 | `jacobi` | `jacobi_sn`, `jacobi_cn`, `jacobi_dn`, `jacobi_epsilon` |
 | `twm_dual_stimulated` | `TWMDualSolver`, `exact_fock_apply` |
 

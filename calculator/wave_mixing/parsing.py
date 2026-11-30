@@ -1,3 +1,7 @@
+"""
+Parsing of Tab 3 inputs: the solvers, the order analysis of an input, the input checks against
+the saved expressions and the evaluation context (WMEvalContext, build_context, parse_input).
+"""
 from __future__ import annotations
 import ast
 import io
@@ -7,15 +11,15 @@ import tokenize
 import sympy
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, Dict, List, Optional, Tuple
+from operator import matmul, mul
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from cas_qwm.op_pattern import BosonNum, BosonPat, FermionPat
 from cas_qwm.pattern_perturb.pattern_form import _vpk
-from cas_qwm.parametric_multimode import *
+from cas_qwm.parametric_multimode import FWMSolver, MultimodeNum, TWMSolver, WMSolver, WMWrapper
 from cas_qwm.parametric_multimode.wm_processor import _tdz
-from cas_qwm.wm_variables import t_, nlc, pm, nm, gain
+from cas_qwm.wm_variables import t_, nlc, pm, nm
 from cas_qwm.pattern_perturb import PF, PF1
-from sympy.core.expr import Expr
 from sympy.core.function import diff
 from sympy.core.numbers import I, pi
 from sympy.core.singleton import S
@@ -29,18 +33,14 @@ from sympy.physics.quantum.dagger import Dagger
 from sympy.physics.quantum.fermion import FermionOp
 from sympy.printing.latex import latex
 
-from .common import (
+from ..common import (
     DAGGER_ALIASES,
     ELEMENTARY_FUNCS,
     RESERVED_NAMES,
     WM_TRANSFORMS,
-    safe_subs,
-    order_by_refs,
     symbol_assumptions,
     validated_name,
 )
-from .conditions import normalize_process, process_is_dc, is_degenerate, referenced_expressions
-from .wm_transforms import apply_assertions
 
 # Cached TWMSolver instances indexed by [dc][mismatch]
 TWM_SOLVERS = (
@@ -50,104 +50,15 @@ TWM_SOLVERS = (
 FWM_SOLVER = FWMSolver()
 
 
-def get_wm_solver(process: Optional[str] = None, mismatch: bool = False, dc: Optional[bool] = None) -> WMSolver:
-    proc = normalize_process(process, dc)
-    if proc == 'fwm':
+def get_wm_solver(process: str = 'twm_dc', mismatch: bool = False) -> WMSolver:
+    if process == 'fwm':
         return FWM_SOLVER
-    return TWM_SOLVERS[1 if proc == 'twm_dc' else 0][1 if mismatch else 0]
+    return TWM_SOLVERS[1 if process == 'twm_dc' else 0][1 if mismatch else 0]
 
 
-def _solver_process(s: WMSolver) -> str:
-    if isinstance(s, FWMSolver):
-        return 'fwm'
-    return 'twm_dc' if s.dc else 'twm_fc'
-
-
-WM_VARIABLES: Dict[str, WMWrapper] = {}
-LAST_EVAL_WM: Dict[str, Any] = {}
-# latest evaluation under assertions (exponential form, saving)
-LAST_ASSERT_WM: Dict[str, Any] = {}
-
-
-def save_wm_variable(def_id: str, val: Any, solver: WMSolver, order: Any = None) -> WMWrapper:
-    w = WMWrapper.from_val(val, solver.processor)
-    # accuracy order: the recorded one, or the wrapper's own if lower
-    if order is not None and not w.is_exact:
-        order = min(as_order(order), w.order)
-    elif order is None:
-        order = w.order
-    w = WMWrapper(w.processor, dict(w.dict_repr), w.b_left, order)
-    WM_VARIABLES[def_id] = w
-    return w
-
-
-def save_latest_wm_variable(def_id: str) -> Optional[WMWrapper]:
-    if not LAST_EVAL_WM:
-        return None
-    return save_wm_variable(def_id, LAST_EVAL_WM['val_t'], LAST_EVAL_WM['solver'], order=LAST_EVAL_WM['order'])
-
-
-def save_latest_assert_variable(def_id: str) -> Optional[WMWrapper]:
-    """Saves the latest evaluation under assertions (an asserted expression)."""
-    if not LAST_ASSERT_WM:
-        return None
-    return save_wm_variable(def_id, LAST_ASSERT_WM['val_t'], LAST_ASSERT_WM['solver'], order=LAST_ASSERT_WM['order'])
-
-
-def assertion_exp_latex(use_gain: bool = False) -> str:
-    """
-    Cached LaTeX of the latest result under assertions in exponential form (the gain form is
-    rewritten itself, i.e. after t -> g).
-    """
-    if not LAST_ASSERT_WM:
-        raise ValueError('No assertion result available: please calculate under assertions first.')
-    key = 'val_g' if use_gain else 'val_t'
-    cache = LAST_ASSERT_WM.setdefault('exp', {})
-    if key not in cache:
-        cache[key] = LAST_ASSERT_WM[key].expr.rewrite(exp).expand()
-    return latex(safe_subs(cache[key], LAST_ASSERT_WM['disp_subs']))
-
-
-def compute_val_leading_order(
-    val: Any,
-    s: WMSolver,
-    dc: Optional[bool] = None,
-    process: Optional[str] = None,
-):
-    """
-    Computes the (exact) leading perturbation order of a calculated WMWrapper result `val`.
-    """
-    proc = normalize_process(process if process is not None else _solver_process(s), dc)
-    pe = s.pe
-
-    def _sub_t_for_order(expr_t: Expr) -> Expr:
-        if not expr_t.has(t_):
-            return expr_t
-        gc_eff = (nlc * s.nd) if (proc == 'fwm' and not expr_t.has(pm)) else s.gc
-        return expr_t.subs({t_: gain / gc_eff})
-
-    w_sub = WMWrapper.from_val(val, s.processor).apply(_sub_t_for_order, on_npf=True)
-    if w_sub.b_left is None:
-        groups = [(0, w_sub.dict_repr.values())]
-    else:
-        groups = [(pe.leading_order(b)[1], d.values()) for b, d in w_sub.dict_repr.items()]
-
-    orders: List[Any] = []
-    for b_ord, pfs in groups:
-        for p in pfs:
-            try:
-                o = pe.lo_pf(p)[1]
-                if o is not S.Infinity:
-                    orders.append(o + b_ord)
-            except Exception:
-                pass
-
-    if not orders:
-        return S.Zero
-    try:
-        return min(orders)
-    except Exception:
-        return S.Zero
+def effective_degenerate(single_mode: bool, degenerate: bool, process: str) -> bool:
+    """The degenerate single mode is a preset of single-mode down-conversion only."""
+    return bool(single_mode and degenerate and process == 'twm_dc')
 
 
 _NLC_NAMES = ('nlc', 'chi', r'\chi', 'χ')
@@ -177,10 +88,6 @@ def _const_value(node):
     return None
 
 
-def _ref_attr(ref: Any, key: str, default: Any = None) -> Any:
-    return ref.get(key, default) if isinstance(ref, dict) else getattr(ref, key, default)
-
-
 def as_order(x):
     """
     A perturbative order parsed as an exact SymPy number: fractions and decimals both become
@@ -200,15 +107,17 @@ def order_text(x) -> str:
     return str(as_order(x))
 
 
+def _is_custom_op(d: Dict[str, Any]) -> bool:
+    return d.get('type') == 'operator' or ('kind' in d and 'mode_index' not in d)
+
 
 def analyze_expression_terms(
     expr_str: str,
     target_order,
-    dc: bool = True,
     symbols: Optional[List[Dict[str, Any]]] = None,
     operators: Optional[List[Dict[str, Any]]] = None,
     named_expressions: Optional[List[Dict[str, Any]]] = None,
-    process: Optional[str] = None,
+    process: str = 'twm_dc',
 ) -> Tuple[Any, List[Dict[str, Any]], Any]:
     """
     Analyzes an expression across each additive term to determine required
@@ -218,10 +127,9 @@ def analyze_expression_terms(
     truncation order needed by functions / powers / divisors of evolved operators (-1 if none).
     Both orders are None if the input is not fully analysable (e.g. diff).
     """
-    proc = normalize_process(process, dc)
-    is_dc = process_is_dc(proc)
+    is_dc = process != 'twm_fc'
     # base orders of the process (FWM: χ of order 2, TWM: 1; the drive of order -1 in both)
-    wm_p = get_wm_solver(proc).processor
+    wm_p = get_wm_solver(process).processor
     strong_lo = wm_p.base_orders[wm_p.nd.name]
     strong_nd_lo = 2 * strong_lo
     nlc_lo = wm_p.base_orders[nlc]
@@ -260,19 +168,15 @@ def analyze_expression_terms(
                         sym_orders[name] = S.Zero
 
     def _terms_lo(expr_node, mult) -> Tuple[bool, Any, str, Any]:
-        inner_terms = expand_additive_products(expr_node)
-        min_lo = S.Zero
-        has_evolved = False
-        evolved_ref = None
-        min_lo = None
-        for t in inner_terms:
-            t_lo = sum(get_factor_info(fn)[1] * sm for fn, sm in t)
-            min_lo = t_lo if min_lo is None else min(min_lo, t_lo)
-            for fn, _ in t:
-                _, _, cat, ref = get_factor_info(fn)
+        min_lo, has_evolved, evolved_ref = None, False, None
+        for t in expand_additive_products(expr_node):
+            t_lo = S.Zero
+            for fn, sm in t:
+                _, lo, cat, ref = get_factor_info(fn)
+                t_lo += lo * sm
                 if cat == 'evolved':
-                    has_evolved = True
-                    evolved_ref = ref
+                    has_evolved, evolved_ref = True, ref
+            min_lo = t_lo if min_lo is None else min(min_lo, t_lo)
         lo = (S.Zero if min_lo is None else min_lo) * mult
         return (False, lo, 'evolved', evolved_ref) if has_evolved else (True, lo, 'exact', None)
 
@@ -433,7 +337,7 @@ def analyze_expression_terms(
             return node.args[0], _terms_lo(node.args[0], S.One)[1]
         return None
 
-    is_fwm = proc == 'fwm'
+    is_fwm = process == 'fwm'
     # FWM: the highest orders the evolved operators reach (in the solution of order 1: pump 2,
     # weak fields 1)
     if is_fwm:
@@ -498,9 +402,9 @@ def analyze_expression_terms(
                         needed_for_op = -1 if req_order < 0 else (req_order if req_order % 2 == 0 else req_order - 1)
                     max_evolved_needed = max(max_evolved_needed, needed_for_op)
                 elif cat == 'named':
-                    rec_order = _ref_attr(ref, 'order')
+                    rec_order = ref.get('order')
                     if rec_order is not None and as_order(rec_order) < req_order_raw:
-                        warning = (_ref_attr(ref, 'name', ''), 'named_expr', rec_order)
+                        warning = (ref.get('name', ''), 'named_expr', rec_order)
 
                 if warning is not None:
                     name, kind, rec_order = warning
@@ -519,6 +423,22 @@ def analyze_expression_terms(
         return None, insufficient_items, None
 
     return max_evolved_needed, insufficient_items, max_func_needed
+
+
+def insufficient_orders(text: str, order: int, symbols: List[Dict[str, Any]], operators: List[Dict[str, Any]],
+                        named_expressions: List[Dict[str, Any]], process: str) -> List[Dict[str, str]]:
+    """
+    Saved expressions (and four-wave-mixing evolved operators) in `text` whose recorded (capped)
+    order is below what its terms need for the accuracy `order`: [{name, kind ('named_expr' |
+    'evolved_op'), order, required_order}], with the largest requirement of each.
+    """
+    found: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for it in analyze_expression_terms(text, order, symbols, operators, named_expressions, process)[1]:
+        prev = found.get((it['kind'], it['name']))
+        if prev is None or prev['required_order'] < it['required_order']:
+            found[(it['kind'], it['name'])] = it
+    return [{**it, 'order': order_text(it['order']), 'required_order': order_text(it['required_order'])}
+            for it in found.values()]
 
 
 def validate_input_identifiers(expr_str: str, local_dict: dict):
@@ -554,17 +474,68 @@ def get_evolved_sol(s: WMSolver, evolved_order: int) -> tuple:
     return sol
 
 
+PROCESS_LABELS = {'twm_dc': 'Down-conversion', 'twm_fc': 'State Transfer', 'fwm': 'Four-Wave Mixing'}
+
+
+def mentions(text: str, name: Optional[str]) -> bool:
+    return bool(name) and re.search(rf'\b{re.escape(name)}\b', text) is not None
+
+
+def referenced_expressions(text: str, named_expressions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    by_id = {ne['id']: ne for ne in named_expressions}
+    stack = [ne['id'] for ne in named_expressions if mentions(text, ne.get('name'))]
+    found: Dict[str, Dict[str, Any]] = {}
+    while stack:
+        def_id = stack.pop()
+        if def_id in found or def_id not in by_id:
+            continue
+        found[def_id] = by_id[def_id]
+        stack.extend((by_id[def_id].get('refs') or {}).values())
+    return list(found.values())
+
+
+def _label(ne: Dict[str, Any]) -> str:
+    return ne.get('name') or ne.get('source_input') or ne['id']
+
+
+def condition_conflicts(text: str, named_expressions: List[Dict[str, Any]], process: str,
+                        single_mode: bool, degenerate: bool) -> List[Dict[str, str]]:
+    """
+    Saved expressions referenced (also through other saved expressions) by `text` that were
+    created under presets incompatible with the current ones: another mixing process (if they
+    contain default operators), single-mode processing in a multimode calculation, or the other
+    single-mode degeneracy. Returns [{name, reason}].
+    """
+    degenerate = effective_degenerate(single_mode, degenerate, process)
+    label = lambda p: PROCESS_LABELS.get(p, p)
+    deg_label = lambda d: 'Degenerate' if d else 'Non-degenerate'
+    out = []
+    for ne in referenced_expressions(text, named_expressions):
+        p = ne.get('process')
+        if ne.get('has_default_ops') and p and p != process:
+            out.append({'name': _label(ne), 'reason': f'created under {label(p)}, incompatible with '
+                                                      f'current preset ({label(process)})'})
+        if ne.get('single_mode'):
+            if not single_mode:
+                out.append({'name': _label(ne), 'reason': 'created under Single Mode, incompatible '
+                                                          'with current Multimode preset'})
+            elif bool(ne.get('degenerate')) != degenerate:
+                out.append({'name': _label(ne), 'reason': (
+                    f'created under {deg_label(ne.get("degenerate"))} Single Mode, incompatible with '
+                    f'current {deg_label(degenerate)} Single Mode preset')})
+    return out
+
+
 @dataclass
 class WMEvalContext:
-    """Parsed Tab 3 expression together with the evaluation settings it was parsed under."""
-    val: WMWrapper
+    """Parsed Tab 3 expression (val) together with the evaluation settings it was parsed under."""
+    val: Optional[WMWrapper]
     solver: WMSolver
     sol: tuple
     evolved_order: int
     disp_subs: Dict[Any, Any]
     local_dict: Dict[str, Any]
     proc: str
-    is_dc: bool
     mismatch: bool
     single_mode: bool
     symbols: List[Dict[str, Any]] = field(default_factory=list)
@@ -572,75 +543,39 @@ class WMEvalContext:
     # warnings for the user (e.g. saved expressions rebuilt below their order)
     warnings: List[str] = field(default_factory=list)
 
+    @property
+    def is_dc(self) -> bool:
+        return self.proc != 'twm_fc'
 
-def _prepare_wm_evaluation(
-    text: str,
-    dc: bool,
-    order: int,
+
+def build_context(
+    targets: Sequence[Tuple[str, Any]],
     symbols: List[Dict[str, Any]],
     operators: List[Dict[str, Any]],
     mm_operators: List[Dict[str, Any]],
     named_expressions: List[Dict[str, Any]],
+    process: str = 'twm_dc',
     mismatch: bool = False,
     single_mode: bool = False,
-    process: Optional[str] = None,
     degenerate: bool = False,
-):
+) -> WMEvalContext:
     """
-    Prepares and algebraically evaluates wave-mixing operator combinations in Tab 3.
-    Returns a WMEvalContext holding the parsed wrapper and the evaluation settings.
-
-    degenerate (effective only with single_mode in down-conversion): every input object
-    (evolved and initial operators, multimode operators, named expressions) is converted to
-    the degenerate single mode (signal = idler = a_1) before parsing, so that all products
-    are exact single-mode products of the degenerate process.
+    Evaluation context of Tab 3 inputs, without a parsed value (see parse_input): the solver with
+    the evolved operators of the order the `targets` [(input text, accuracy order)] need, and the
+    namespace of the presets and table definitions (the saved expressions are bound by the caller).
+    With `degenerate` (the effective flag, see effective_degenerate), every object is converted to
+    the degenerate single mode (signal = idler = a_1), so that all products are exact single-mode
+    products of the degenerate process.
     """
-    proc = normalize_process(process, dc)
-    is_dc = process_is_dc(proc)
     mismatch = bool(mismatch)
-    degenerate = is_degenerate(proc, single_mode, degenerate)
     _sm = (lambda w: w.assert_mode_number(degenerate=True)) if degenerate else (lambda w: w)
-    s = get_wm_solver(proc, mismatch=mismatch)
+    s = get_wm_solver(process, mismatch=mismatch)
     p = s.processor
 
-    # seeded expressions of multimode processing in single-mode processing: no modes are left besides
-    # the seeded ones; the seed keeps its degeneracy, which must be that of the preset (the
-    # expressions of the other one are left out, and must not be referenced)
-    seeded_mm, other_deg = set(), set()
-    if single_mode:
-        for ne in named_expressions:
-            seed = (ne.get('assertion') or {}).get('seed_mode')
-            if seed is not None and not ne.get('single_mode'):
-                (seeded_mm if (proc == 'twm_dc' and int(seed) == 0) == degenerate else other_deg).add(ne['id'])
-        for ne in referenced_expressions(text, named_expressions):
-            if ne['id'] in other_deg:
-                kind = 'degenerate' if degenerate else 'non-degenerate'
-                raise ValueError(
-                    f"Seeded expression '{ne.get('name') or ne.get('source_input')}' has a "
-                    f"{'non-degenerate' if degenerate else 'degenerate'} seed, incompatible with the "
-                    f"current {kind} single-mode preset.")
-        named_expressions = [ne for ne in named_expressions if ne['id'] not in other_deg]
-    # a degenerate seed is evaluated again in degenerate single-mode processing (not convertible)
-    direct = seeded_mm if degenerate else set()
-
-    # evolved order needed by the input and, to their recorded order, by the saved expressions
-    # to rebuild; an analysis that is not complete falls back to its target order
-    targets = [(text, as_order(order))]
-    for ne in named_expressions:
-        src = (ne.get('source_input') or '').strip()
-        if src and (ne['id'] not in WM_VARIABLES or ne['id'] in direct):
-            targets.append((src, as_order(ne['order']) if ne.get('order') is not None else as_order(order)))
+    # an analysis that is not complete falls back to its target order
     evolved_order, func_order = -1, -1
     for src, target in targets:
-        ev, _, fn = analyze_expression_terms(
-            src,
-            target_order=target,
-            dc=is_dc,
-            symbols=symbols,
-            operators=operators,
-            named_expressions=named_expressions,
-            process=proc,
-        )
+        ev, _, fn = analyze_expression_terms(src, target, symbols, operators, named_expressions, process)
         if ev is None:
             ev = fn = ceiling(target)
         evolved_order, func_order = max(evolved_order, ev), max(func_order, fn)
@@ -648,7 +583,6 @@ def _prepare_wm_evaluation(
     func_order = max(evolved_order, func_order)
     p._evolved_order = evolved_order
     p._func_order = func_order
-    warnings: List[str] = []
     sol = tuple(_sm(w) for w in get_evolved_sol(s, evolved_order))
 
     init_ops = ({k: _sm(w) for k, w in p.init_ops.items()} if degenerate else p.init_ops)
@@ -672,8 +606,7 @@ def _prepare_wm_evaluation(
             continue
         if item_def in symbols:
             obj = Symbol(name, **symbol_assumptions(item_def))
-        elif ((item_def.get('type') == 'operator' or ('kind' in item_def and 'mode_index' not in item_def))
-              and item_def.get('kind', 'boson') == 'boson'):
+        elif _is_custom_op(item_def) and item_def.get('kind', 'boson') == 'boson':
             obj = BosonOp(name)
         else:
             continue
@@ -743,34 +676,28 @@ def _prepare_wm_evaluation(
                 raise ValueError("Pattern exponents must be non-negative integers.")
             return _sm(WMWrapper(p, {_tdz(is_ann, int_exps): PF1}))
 
-        # Degenerate single mode: patterns of the converted evolved operators
+        def _alternate(op_ann, is_a, product):
+            is_a = is_a if explicit_ann is None else bool(explicit_ann)
+            res = WMWrapper(p, PF1)
+            for e in exps:
+                res = product(res, (op_ann if is_a else op_ann.adjoint()) ** int(sympify(e)))
+                is_a = not is_a
+            return res
+
+        # Degenerate single mode: patterns of the converted evolved operators (single-mode products)
         deg_match = (next(((w, ann) for w, ann in deg_evolved if item is w or item == w), None)
                      if degenerate and isinstance(item, WMWrapper) else None)
         if deg_match is not None:
             w, ann = deg_match
-            op_ann = w if ann else w.adjoint()
-            is_a = ann if explicit_ann is None else bool(explicit_ann)
-            res = WMWrapper(p, PF1)
-            for e in exps:
-                res = res * ((op_ann if is_a else op_ann.adjoint()) ** int(sympify(e)))
-                is_a = not is_a
-            return res
+            return _alternate(w if ann else w.adjoint(), ann, mul)
 
         # Evolved / multimode wrapped operators: alternate the operator and its adjoint
         if isinstance(item, WMWrapper) and (item.b_left is not None or set(item.dict_repr.keys()) != {(None,)}):
             if item.b_left is not None and len(item.dict_repr) == 1:
                 b_first = next(iter(item.dict_repr))
-                op_ann = item if b_first.is_annihilation else item.adjoint()
-                is_a = bool(b_first.is_annihilation) if explicit_ann is None else bool(explicit_ann)
-            else:
-                op_ann = item
-                is_a = True if explicit_ann is None else bool(explicit_ann)
-            res = WMWrapper(p, PF1)
-            for e in exps:
-                cur = op_ann if is_a else op_ann.adjoint()
-                res = res @ (cur ** int(sympify(e)))
-                is_a = not is_a
-            return res
+                return _alternate(item if b_first.is_annihilation else item.adjoint(),
+                                  bool(b_first.is_annihilation), matmul)
+            return _alternate(item, True, matmul)
 
         # Plain single-mode field operators
         if isinstance(item, WMWrapper):
@@ -841,7 +768,7 @@ def _prepare_wm_evaluation(
     w_t = wrap(t_)
     w_t._is_t = True
 
-    pm_internal = s.pm if proc == 'fwm' else (pm if mismatch else S.Zero)
+    pm_internal = s.pm if process == 'fwm' else (pm if mismatch else S.Zero)
 
     local_dict: Dict[str, Any] = {
         'i': wrap(I),
@@ -896,7 +823,7 @@ def _prepare_wm_evaluation(
         op_name = validated_name(op_def, 'operator')
         d_name = (op_def.get('display_name') or '').strip()
 
-        if op_def.get('type') == 'operator' or ('kind' in op_def and 'mode_index' not in op_def):
+        if _is_custom_op(op_def):
             kind = op_def.get('kind', 'boson')
             mode_kind_map[op_name] = kind
             op_mode_map[op_name] = op_name
@@ -918,66 +845,17 @@ def _prepare_wm_evaluation(
         mm_name = validated_name(mm_def, 'multimode operator')
         local_dict[mm_name] = init_ops['A'] if mm_def.get('mm_kind', 'COP') == 'COP' else init_ops['N_t']
 
-    # Saved expressions: the stored object of each definition, or its source input re-evaluated
-    # with the definitions it was saved with; the table names are bound to their current definitions
-    base_dict = dict(local_dict)
-    built: Dict[str, WMWrapper] = {}
-    for ne in order_by_refs(named_expressions):
-        ne_name = validated_name(ne, 'expression') if ne.get('name') else None
-        is_direct = ne['id'] in direct
-        w_ne = None if is_direct else WM_VARIABLES.get(ne['id'])
-        is_new = w_ne is None
-        cfg = ne.get('assertion')
-        vacant = ne['id'] in seeded_mm
-        replay_mm = vacant and not is_direct
-        if is_new:
-            ne_str = (ne.get('source_input') or '').strip()
-            if not ne_str:
-                continue
-            scope = {**base_dict, **{n: built[r] for n, r in ne.get('refs', {}).items() if r in built}}
-            try:
-                validate_input_identifiers(ne_str, scope)
-                w_ne = wrap(parse_expr(ne_str, local_dict=scope, transformations=WM_TRANSFORMS))
-                if cfg:  # asserted expression: its assertions are applied again
-                    w_ne = replay_assertions(WMEvalContext(
-                        val=w_ne, solver=s, sol=sol, evolved_order=evolved_order, disp_subs=disp_subs,
-                        local_dict=scope, proc=proc, is_dc=is_dc, mismatch=mismatch,
-                        single_mode=single_mode and not replay_mm, symbols=list(symbols), degenerate=degenerate,
-                    ), cfg)
-            except Exception as e:
-                raise ValueError(f"Failed to evaluate named expression '{ne_name or ne_str}': {e}")
-        # a value without an accuracy of its own takes the recorded order of the table entry
-        if w_ne.is_exact and ne.get('order') is not None:
-            w_ne = w_ne.with_order(as_order(ne['order']))
-        if is_new:
-            rec = ne.get('order')
-            if rec is not None and not w_ne.is_exact and w_ne.order < as_order(rec):
-                # not kept, so that it is rebuilt when needed
-                warnings.append(
-                    f"Saved expression '{ne_name or ne_str}' was rebuilt from its source input "
-                    f"(not held by the backend) only up to order {w_ne.order}, below its "
-                    f"recorded order {rec}.")
-            elif not is_direct:
-                save_wm_variable(ne['id'], w_ne, s, order=None if w_ne.is_exact else w_ne.order)
-        if single_mode and not (is_new and cfg and not replay_mm):  # replayed assertions convert it
-            w_ne = w_ne.assert_mode_number(not vacant, degenerate)
-        built[ne['id']] = w_ne
-        if ne_name:
-            local_dict[ne_name] = w_ne
-
-    try:
-        validate_input_identifiers(text, local_dict)
-        parsed_target = parse_expr(text, local_dict=local_dict, transformations=WM_TRANSFORMS)
-        wrapper_target = wrap(parsed_target)
-    except Exception as e:
-        raise ValueError(f"Calculation failed: {e}")
-
     return WMEvalContext(
-        val=wrapper_target, solver=s, sol=sol, evolved_order=evolved_order,
-        disp_subs=disp_subs, local_dict=local_dict, proc=proc, is_dc=is_dc,
-        mismatch=mismatch, single_mode=single_mode, symbols=list(symbols), degenerate=degenerate,
-        warnings=warnings,
+        val=None, solver=s, sol=sol, evolved_order=evolved_order, disp_subs=disp_subs, local_dict=local_dict,
+        proc=process, mismatch=mismatch, single_mode=single_mode, symbols=list(symbols), degenerate=degenerate,
     )
+
+
+def parse_input(text: str, ctx: WMEvalContext, scope: Optional[Dict[str, Any]] = None) -> WMWrapper:
+    """WMWrapper of an input text in the namespace of ctx (or `scope`)."""
+    scope = ctx.local_dict if scope is None else scope
+    validate_input_identifiers(text, scope)
+    return WMWrapper.from_val(parse_expr(text, local_dict=scope, transformations=WM_TRANSFORMS), ctx.solver.processor)
 
 
 def _latex_key(text: str) -> str:
@@ -1004,125 +882,14 @@ def coherent_alpha(ctx: WMEvalContext) -> Symbol:
     return Symbol(name)
 
 
-def replay_assertions(ctx: WMEvalContext, cfg: Dict[str, Any]) -> WMWrapper:
-    """
-    Asserted expression rebuilt from its source input (ctx.val): the assertions of its
-    configuration `cfg` (and its cascaded stage, if any) are applied again.
-    """
-    order = int(cfg.get('order', 1))
-    val, times = ctx.val, ()
-    cascade = cfg.get('cascade')
-    if cascade:
-        from .wm_cascaded import cascade_evolve, resolve_cascade_phase, resolve_cascade_symbol, tc
-        t_sym = resolve_cascade_symbol(cascade['symbol'], ctx)
-        phases = tuple(resolve_cascade_phase(ph, ctx, k)
-                       for k, ph in enumerate((list(cascade.get('phases') or []) + ['', '', ''])[:3]))
-        val = cascade_evolve(ctx, order, phases).apply(lambda e: e.subs(tc, t_sym), on_npf=True)
-        times = (t_sym,)
-    val_t, _ = apply_assertions(
-        val, ctx.solver, order, process=ctx.proc, mismatch=ctx.mismatch, single_mode=ctx.single_mode,
-        degenerate=ctx.degenerate, coherent_drive=bool(cfg.get('coherent_drive')),
-        vacuum_signal=bool(cfg.get('vacuum_signal')), vacuum_other_weak=bool(cfg.get('vacuum_other_weak')),
-        times=times, alpha=coherent_alpha(ctx), seed_mode=cfg.get('seed_mode'),
-        seed_vac_c=cfg.get('seed_vac_c', True), seed_observed=cfg.get('seed_observed', False),
-    )
-    return val_t
-
-
-def finalize_wm_result(
-    ctx: WMEvalContext,
-    val_t: WMWrapper,
-    val_g: WMWrapper,
-    order: int,
-    use_gain: bool,
-    assertion: bool = False,
-) -> Tuple[str, str, str, Any, int, Any, List[str]]:
-    """
-    Renders the time / gain results, computes the leading order and records the
-    result as the latest Tab 3 evaluation (for saving to the table), or with `assertion` as
-    the latest evaluation under input-state assertions (LAST_ASSERT_WM).
-    The accuracy order of the result follows the product rule of WMWrapper (the referenced
-    variables entering with their recorded orders), so it may fall below the preset `order`.
-    Returns: (latex_curr, latex_t, latex_g, leading_order, solver_length, result_order, warnings)
-    """
-    s, proc = ctx.solver, ctx.proc
-    res_order = order if val_t.is_exact else min(val_t.order, order)
-    latex_t = latex(safe_subs(val_t.expr, ctx.disp_subs))
-    latex_g = latex(safe_subs(val_g.expr, ctx.disp_subs))
-    latex_curr = latex_g if use_gain else latex_t
-
+def parse_number(text: str):
+    """Exact SymPy number of a text such as 0.5, pi/2, 1+2i or 3j."""
     try:
-        leading_order = compute_val_leading_order(val_t, s, dc=ctx.is_dc, process=proc)
-    except Exception:
-        leading_order = S.Zero
-
-    store = LAST_ASSERT_WM if assertion else LAST_EVAL_WM
-    store.clear()
-    store.update({'val_t': val_t, 'solver': s, 'order': res_order})
-    if assertion:
-        store.update({'val_g': val_g, 'disp_subs': ctx.disp_subs})
-
-    return latex_curr, latex_t, latex_g, leading_order, len(s), res_order, ctx.warnings
-
-
-def eval_wave_mixing_assertions(
-    text: str,
-    dc: bool,
-    order: int,
-    use_gain: bool,
-    symbols: List[Dict[str, Any]],
-    operators: List[Dict[str, Any]],
-    mm_operators: List[Dict[str, Any]],
-    named_expressions: List[Dict[str, Any]],
-    mismatch: bool = False,
-    single_mode: bool = False,
-    coherent_drive: bool = False,
-    vacuum_signal: bool = False,
-    vacuum_other_weak: bool = False,
-    process: Optional[str] = None,
-    degenerate: bool = False,
-    seed_mode: Optional[int] = None,
-    seed_vac_c: bool = True,
-    seed_observed: bool = False,
-) -> Tuple[str, str, str, Any, int, Any, List[str]]:
-    """
-    Evaluates operator combination (optionally under input-state assertions):
-    - coherent_drive: strong driving field input is in coherent state |alpha>
-    - vacuum_signal: signal field (a_1) input is in vacuum |0>
-    - vacuum_other_weak: remaining weak field (a_2 if is_dc else a_0) input is in vacuum |0>
-    - seed_mode / seed_vac_c / seed_observed: coherent seeding of a separate weak mode
-      (see apply_assertions)
-    """
-    ctx = _prepare_wm_evaluation(
-        text, dc, order, symbols, operators, mm_operators, named_expressions, mismatch, single_mode,
-        process=process, degenerate=degenerate,
-    )
-    val_t, val_g = apply_assertions(
-        ctx.val, ctx.solver, order, process=ctx.proc, mismatch=ctx.mismatch, single_mode=single_mode,
-        degenerate=ctx.degenerate, coherent_drive=coherent_drive, vacuum_signal=vacuum_signal, vacuum_other_weak=vacuum_other_weak,
-        alpha=coherent_alpha(ctx), seed_mode=seed_mode, seed_vac_c=seed_vac_c,
-        seed_observed=seed_observed,
-    )
-    assertion = coherent_drive or vacuum_signal or vacuum_other_weak or seed_mode is not None
-    return finalize_wm_result(ctx, val_t, val_g, order, use_gain, assertion)
-
-
-def eval_wave_mixing(
-    text: str,
-    dc: bool,
-    order: int,
-    use_gain: bool,
-    symbols: List[Dict[str, Any]],
-    operators: List[Dict[str, Any]],
-    mm_operators: List[Dict[str, Any]],
-    named_expressions: List[Dict[str, Any]],
-    mismatch: bool = False,
-    single_mode: bool = False,
-    process: Optional[str] = None,
-    degenerate: bool = False,
-) -> Tuple[str, str, str, Any, int, Any, List[str]]:
-    """Evaluates an operator combination without any input-state assertions."""
-    return eval_wave_mixing_assertions(
-        text, dc, order, use_gain, symbols, operators, mm_operators, named_expressions,
-        mismatch=mismatch, single_mode=single_mode, process=process, degenerate=degenerate,
-    )
+        v = sympify(re.sub(r'(?<=[\d.])\s*([ij])\b', r'*\1', text.strip()),
+                    locals={'i': I, 'j': I, 'pi': pi, 'e': exp(1)})
+        z = complex(v.evalf())
+    except (TypeError, ValueError, SyntaxError, AttributeError, SympifyError) as e:
+        raise ValueError(f'"{text}" is not a number') from e
+    if z != z or abs(z) == float('inf'):
+        raise ValueError(f'"{text}" is not finite')
+    return v

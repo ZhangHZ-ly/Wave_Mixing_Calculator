@@ -17,7 +17,7 @@ in evo_cache, per solver, solution order, relative accuracy and phases.
 """
 from __future__ import annotations
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from cas_qwm.op_pattern import BosonNum, BosonPat
 from cas_qwm.pattern_perturb import PF, PF1
@@ -30,27 +30,24 @@ from sympy.core.add import Add
 from sympy.core.expr import Expr
 from sympy.core.function import Function
 from sympy.core.mul import Mul
-from sympy.core.numbers import E, Float, I, Integer, Rational, pi
+from sympy.core.numbers import I, Integer, Rational
 from sympy.core.singleton import S
 from sympy.core.sorting import default_sort_key
 from sympy.core.symbol import Dummy, Symbol
 from sympy.core.sympify import sympify
 from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.integers import ceiling
-from sympy.parsing.sympy_parser import parse_expr
 from sympy.physics.quantum.boson import BosonOp
 from sympy.polys.polyerrors import PolynomialError
 from sympy.polys.polytools import Poly
 from sympy.printing.pycode import SymPyPrinter
 from sympy.utilities.lambdify import lambdify
 
-from .common import is_valid_variable_name, symbol_assumptions
-from .wave_mixing import (WMEvalContext, _prepare_wm_evaluation, coherent_alpha, finalize_wm_result,
-                          get_evolved_sol)
-from .wm_transforms import apply_assertions
+from ..common import is_valid_variable_name, symbol_assumptions
+from .parsing import WMEvalContext, get_evolved_sol, parse_number
 
 __all__ = ['tc', 'evo_cache', 'cascade_evolve', 'resolve_cascade_symbol', 'resolve_cascade_phase',
-           'eval_wave_mixing_cascade']
+           'cascade_stage']
 
 tc = Dummy('t_c', real=True)  # further evolution time of the cascaded stage
 # {(solver, solution order): {input-operator object: evolved WMWrapper at t_c}}
@@ -112,7 +109,6 @@ class _Evolver:
         # degenerate: the evolved operators are those of the degenerate single mode a_1
         self.degenerate = bool(degenerate)
         self.cache = evo_cache[(s, sol_order, self.rel, self.phases, self.degenerate)]
-        self._sol = None
         self.weak_names = set(self.p.a[0].names)
 
     def lo(self, name):
@@ -122,19 +118,19 @@ class _Evolver:
     def trunc(self, w: WMWrapper, lo) -> WMWrapper:
         return w.expand(lo + self.rel)
 
-    @property
-    def sol(self) -> tuple:
-        if self._sol is None:
-            sol = get_evolved_sol(self.s, self.sol_order)
-            if self.degenerate:
-                sol = tuple(w.assert_mode_number(degenerate=True) for w in sol)
-            self._sol = tuple(w.apply(lambda e: e.subs(t_, tc), on_npf=True) for w in sol)
-        return self._sol
-
     def _cached(self, key, build):
         if key not in self.cache:
             self.cache[key] = build()
         return self.cache[key]
+
+    @property
+    def sol(self) -> tuple:
+        def build():
+            sol = get_evolved_sol(self.s, self.sol_order)
+            if self.degenerate:
+                sol = tuple(w.assert_mode_number(degenerate=True) for w in sol)
+            return tuple(w.apply(lambda e: e.xreplace({t_: tc}), on_npf=True) for w in sol)
+        return self._cached('sol', build)
 
     def op(self, b: BosonOp) -> WMWrapper:
         """
@@ -425,6 +421,21 @@ def cascade_evolve(ctx: WMEvalContext, order: int, phases=(S.Zero, S.Zero, S.Zer
     return p.d_add(*(ev.wrapper(p.d_add(*ws), order) for ws in pieces.values()))
 
 
+def _user_symbol(name: str, ctx: WMEvalContext, label: str) -> Optional[Symbol]:
+    """
+    The user-defined commutative symbol `name`, or None for a new name; names of built-in
+    parameters, other preset objects and defined expressions / operators are rejected.
+    """
+    for sym_def in ctx.symbols:
+        if (sym_def.get('name') or '').strip() == name:
+            if sym_def.get('builtin_key') or name in ('nlc', 'pm'):
+                raise ValueError(f"{label} '{name}' conflicts with a built-in parameter.")
+            return Symbol(name, **symbol_assumptions(sym_def))
+    if name in ctx.local_dict:
+        raise ValueError(f"{label} '{name}' conflicts with a preset object or a defined expression / operator.")
+    return None
+
+
 def resolve_cascade_symbol(name: str, ctx: WMEvalContext) -> Expr:
     """
     Returns the symbol substituted for t_c: the time t, a user-defined commutative
@@ -437,20 +448,7 @@ def resolve_cascade_symbol(name: str, ctx: WMEvalContext) -> Expr:
     valid, err_msg = is_valid_variable_name(name)
     if not valid:
         raise ValueError(f"Invalid cascaded evolution time: {err_msg}")
-    for sym_def in ctx.symbols:
-        if (sym_def.get('name') or '').strip() == name:
-            if sym_def.get('builtin_key') or name in ('nlc', 'pm'):
-                raise ValueError(f"Cascaded evolution time '{name}' conflicts with a built-in parameter.")
-            return Symbol(name, **symbol_assumptions(sym_def))
-    if name in ctx.local_dict:
-        raise ValueError(
-            f"Cascaded evolution time '{name}' conflicts with a preset object or a defined "
-            f"expression / operator. Use 't', a custom commutative symbol, or a new name."
-        )
-    return Symbol(name, nonnegative=True)
-
-
-_PHASE_CONSTANTS = {'pi': pi, 'E': E}
+    return _user_symbol(name, ctx, 'Cascaded evolution time') or Symbol(name, nonnegative=True)
 
 
 def resolve_cascade_phase(text: str, ctx: WMEvalContext, k: int) -> Expr:
@@ -464,70 +462,27 @@ def resolve_cascade_phase(text: str, ctx: WMEvalContext, k: int) -> Expr:
     if not text:
         return S.Zero
     label = f'Phase phi_{k}'
-    if is_valid_variable_name(text)[0] and text not in _PHASE_CONSTANTS:
-        for sym_def in ctx.symbols:
-            if (sym_def.get('name') or '').strip() == text:
-                if sym_def.get('builtin_key') or text in ('nlc', 'pm'):
-                    raise ValueError(f"{label} '{text}' conflicts with a built-in parameter.")
-                sym = Symbol(text, **symbol_assumptions(sym_def))
-                if not sym.is_real:
-                    raise ValueError(f"{label} '{text}' must be a real symbol (set it as real, "
-                                     f"integer, nonnegative or positive).")
-                return sym
-        if text in ctx.local_dict:
-            raise ValueError(f"{label} '{text}' conflicts with a preset object or a defined "
-                             f"expression / operator.")
-        return Symbol(text, real=True)
+    if is_valid_variable_name(text)[0] and text not in ('pi', 'E'):
+        sym = _user_symbol(text, ctx, label) or Symbol(text, real=True)
+        if not sym.is_real:
+            raise ValueError(f"{label} '{text}' must be a real symbol (set it as real, "
+                             f"integer, nonnegative or positive).")
+        return sym
     try:
-        val = parse_expr(text, local_dict=dict(_PHASE_CONSTANTS), global_dict={
-            'Integer': Integer, 'Float': Float, 'Rational': Rational, 'Symbol': Symbol})
-    except Exception:
-        raise ValueError(f"{label} '{text}' is neither a number nor a symbol name.")
-    if not isinstance(val, Expr) or val.free_symbols or val.is_real is not True:
+        val = parse_number(text)
+    except ValueError:
+        raise ValueError(f"{label} '{text}' is neither a number nor a symbol name.") from None
+    if val.is_real is not True:
         raise ValueError(f"{label} '{text}' must be a real number or a real symbol.")
     return val
 
 
-def eval_wave_mixing_cascade(
-    text: str,
-    dc: bool,
-    order: int,
-    use_gain: bool,
-    symbols: List[Dict[str, Any]],
-    operators: List[Dict[str, Any]],
-    mm_operators: List[Dict[str, Any]],
-    named_expressions: List[Dict[str, Any]],
-    cascade_symbol: str,
-    cascade_phases: Optional[List[str]] = None,
-    mismatch: bool = False,
-    single_mode: bool = False,
-    coherent_drive: bool = False,
-    vacuum_signal: bool = False,
-    vacuum_other_weak: bool = False,
-    process: Optional[str] = None,
-    degenerate: bool = False,
-    seed_mode: Optional[int] = None,
-    seed_vac_c: bool = True,
-    seed_observed: bool = False,
-) -> Tuple[str, str, str, Any, int, Any, List[str]]:
+def cascade_stage(ctx: WMEvalContext, order: int, cascade: Dict[str, Any]) -> Tuple[WMWrapper, Expr]:
     """
-    Evaluates an operator combination evolved for a further time `cascade_symbol`
-    (cascaded system), with the input-operator phases `cascade_phases` (phi_0, phi_1, phi_2;
-    real numbers or symbols, default 0), optionally under input-state assertions.
+    The parsed expression of ctx evolved for a further time in a cascaded stage
+    {symbol, phases} (see resolve_cascade_symbol, resolve_cascade_phase), and its time symbol.
     """
-    ctx = _prepare_wm_evaluation(
-        text, dc, order, symbols, operators, mm_operators, named_expressions, mismatch, single_mode,
-        process=process, degenerate=degenerate,
-    )
-    t_sym = resolve_cascade_symbol(cascade_symbol, ctx)
+    t_sym = resolve_cascade_symbol(cascade['symbol'], ctx)
     phases = tuple(resolve_cascade_phase(ph, ctx, k)
-                   for k, ph in enumerate((list(cascade_phases or []) + ['', '', ''])[:3]))
-    val = cascade_evolve(ctx, order, phases).apply(lambda e: e.subs(tc, t_sym), on_npf=True)
-    val_t, val_g = apply_assertions(
-        val, ctx.solver, order, process=ctx.proc, mismatch=ctx.mismatch, single_mode=single_mode,
-        degenerate=ctx.degenerate, coherent_drive=coherent_drive, vacuum_signal=vacuum_signal, vacuum_other_weak=vacuum_other_weak,
-        times=(t_sym,), alpha=coherent_alpha(ctx), seed_mode=seed_mode, seed_vac_c=seed_vac_c,
-        seed_observed=seed_observed,
-    )
-    assertion = coherent_drive or vacuum_signal or vacuum_other_weak or seed_mode is not None
-    return finalize_wm_result(ctx, val_t, val_g, order, use_gain, assertion)
+                   for k, ph in enumerate((list(cascade.get('phases') or []) + ['', '', ''])[:3]))
+    return cascade_evolve(ctx, order, phases).apply(lambda e: e.xreplace({tc: t_sym}), on_npf=True), t_sym

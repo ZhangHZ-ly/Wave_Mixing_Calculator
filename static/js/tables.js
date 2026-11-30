@@ -216,6 +216,10 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
     const conds = assertionConds(cfg, itemProcess(item, curProcess), item.single_mode === true);
     addRow('Assertions', conds.map(c => `<span class="badge badge-asserted">${escapeHtml(c)}</span>`).join(' ')
       + ` <span class="details-note">(preset order ${escapeHtml(String(cfg.order))}, read-only)</span>`);
+    if (cfg.subs && Object.keys(cfg.subs).length) {
+      const vals = Object.entries(cfg.subs).map(([k, v]) => `${katex.renderToString(`${(cfg.labels || {})[k] || k} = ${v}`, { throwOnError: false })}`);
+      addRow('Assigned Values', `${vals.join(', ')} <span class="details-note">(Plot Output)</span>`);
+    }
     if (cfg.cascade) {
       const phases = cfg.cascade.phases.map((ph, k) => `φ${SUB_DIGITS[k]} = ${ph || '0'}`).join(', ');
       addRow('Cascaded System', `<code>${escapeHtml(cfg.cascade.symbol)}</code> <span class="details-note">(${escapeHtml(phases)})</span>`);
@@ -641,11 +645,32 @@ function renderModalFormulaWithTabs(containerEl, tabPrefix, { latexT = null, lat
   }
 }
 
+// Tab 3 results saved to the table, by the workspace of the save dialog: the latest result, its
+// displayed form and the backend workspace holding it; asserted ones keep their configuration
+const WM_SAVE_SOURCES = {
+  tab3: {
+    result: () => (currentWmLatex ? cachedWmResult : null), gain: () => wmUseGain, backend: 'tab3',
+    title: 'Save Answer Area Expression (Tab 3)',
+    missing: 'Answer area has no evaluated wave-mixing result! Please enter an expression and compute it first.'
+  },
+  assert: {
+    result: () => cachedAssertResult, gain: () => assertUseGain, backend: 'tab3_assert', asserted: true,
+    title: 'Save Asserted Expression (Tab 3)', missing: 'No asserted result to save! Please calculate under assertions first.'
+  },
+  plot: {
+    result: () => (plotExprResult?.savable ? plotExprResult : null), gain: () => plotResultGain, backend: 'tab3_plot',
+    asserted: true, title: 'Save Asserted Expression (Tab 3)',
+    missing: 'No asserted result to save! Please calculate under assertions first.'
+  }
+};
+
 function openSaveAnswerModal(ws) {
   activeWorkspace = ws || 'tab2';
   closeDropdowns();
   const orderInfo = document.getElementById('wm-save-order-info');
   const orderInput = document.getElementById('wm-order');
+  const wm = WM_SAVE_SOURCES[activeWorkspace];
+  const wmResult = wm && wm.result();
 
   let title, preview;
   if (activeWorkspace === 'tab1') {
@@ -655,20 +680,13 @@ function openSaveAnswerModal(ws) {
     }
     title = 'Import Single-Mode Result to Tab 2 as PF';
     preview = { singleLatex: currentSingleModeLatex };
-  } else if (activeWorkspace === 'tab3') {
-    if (!currentWmLatex) {
-      alert('Answer area has no evaluated wave-mixing result! Please enter an expression and compute it first.');
+  } else if (wm) {
+    if (!wmResult) {
+      alert(wm.missing);
       return;
     }
-    title = 'Save Answer Area Expression (Tab 3)';
-    preview = { latexT: cachedWmResult.latex_t, latexG: cachedWmResult.latex_g, defaultTab: wmUseGain ? 'g' : 't' };
-  } else if (activeWorkspace === 'assert') {
-    if (!cachedAssertResult) {
-      alert('No assertion result to save! Please calculate under assertions first.');
-      return;
-    }
-    title = 'Save Asserted Expression (Tab 3)';
-    preview = { latexT: cachedAssertResult.latex_t, latexG: cachedAssertResult.latex_g, defaultTab: assertUseGain ? 'g' : 't' };
+    title = wm.title;
+    preview = { latexT: wmResult.latex_t, latexG: wmResult.latex_g, defaultTab: wm.gain() ? 'g' : 't' };
   } else {
     if (!currentPfLatex) {
       alert('Answer area has no evaluated PF result! Please enter an expression and compute it first.');
@@ -682,8 +700,7 @@ function openSaveAnswerModal(ws) {
   document.getElementById('ne-name').value = '';
   document.getElementById('ne-notes').value = '';
 
-  const wmResult = activeWorkspace === 'assert' ? cachedAssertResult : cachedWmResult;
-  if (activeWorkspace !== 'tab3' && activeWorkspace !== 'assert') {
+  if (!wm) {
     if (orderInfo) orderInfo.style.display = 'none';
   } else if (orderInfo && orderInput) {
     orderInfo.style.display = 'block';
@@ -762,15 +779,14 @@ async function saveAnswerExpression() {
     return;
   }
 
-  // an asserted expression is saved to the Tab 3 table with its configuration
-  const isAsserted = activeWorkspace === 'assert';
-  const ws = isAsserted ? 'tab3' : activeWorkspace;
+  const wm = WM_SAVE_SOURCES[activeWorkspace];
+  const ws = wm ? 'tab3' : activeWorkspace;
   const arr = getWorkspaceArray(ws);
   let entry;
-  if (ws === 'tab3') {
-    const r = isAsserted ? cachedAssertResult : cachedWmResult;
+  if (wm) {
+    const r = wm.result();
     entry = upsertNamedItem(arr, name, {
-      ...(isAsserted ? { assertion: r.assertion } : {}),
+      ...(wm.asserted ? { assertion: r.assertion } : {}),
       sourceInput: r.sourceInput,
       refs: namedRefs(r.sourceInput, arr),
       latex_t: r.latex_t,
@@ -780,7 +796,7 @@ async function saveAnswerExpression() {
       process: r.process,
       single_mode: r.single_mode,
       degenerate: r.degenerate,
-      hasDefaultOps: exprContainsDefaultOperators(r.latex_t, wmTableItems) || exprContainsDefaultOperators(r.latex_g, wmTableItems),
+      hasDefaultOps: !!r.has_default_ops,
       notes: notes
     });
   } else {
@@ -799,7 +815,7 @@ async function saveAnswerExpression() {
     await fetch('/api/variable/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: isAsserted ? 'tab3_assert' : ws, id: entry.id })
+      body: JSON.stringify({ workspace: wm ? wm.backend : ws, id: entry.id })
     });
   } catch (_) {}
 

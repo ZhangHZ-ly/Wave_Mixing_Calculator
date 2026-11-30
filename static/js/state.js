@@ -265,18 +265,19 @@ function wmModeText(isSingleMode = getWmSingleMode(), isDegenerate = getWmDegene
   return isDegenerate ? 'single-mode (degenerate)' : 'single-mode';
 }
 
+// Row arrays of the tables (also the drag-sorted Plot Output parameters) and their saving
+const WORKSPACE_TABLES = {
+  tab2: { items: () => tableItems, save: () => { saveTableItemsToStorage(); renderTable(); } },
+  tab3: { items: () => wmTableItems, save: () => { saveWmTableItemsToStorage(); renderWmTable(); } },
+  plot: { items: () => (plotParams ? plotParams.symbols : []), save: () => onPlotParamsReordered() }
+};
+
 function getWorkspaceArray(ws) {
-  return (ws === 'tab3') ? wmTableItems : tableItems;
+  return (WORKSPACE_TABLES[ws] || WORKSPACE_TABLES.tab2).items();
 }
 
 function saveWorkspaceToStorage(ws) {
-  if (ws === 'tab3') {
-    saveWmTableItemsToStorage();
-    renderWmTable();
-  } else {
-    saveTableItemsToStorage();
-    renderTable();
-  }
+  (WORKSPACE_TABLES[ws] || WORKSPACE_TABLES.tab2).save();
 }
 
 // Resets the perturbative orders of the backend WM processors.
@@ -315,7 +316,6 @@ async function resetTableDefaults(ws) {
   }
 }
 
-let restoreConflictResolver = null;
 let currentConflictOccupyingItem = null;
 let currentConflictBaseOpName = '';
 
@@ -361,32 +361,29 @@ function formatConflictItemDetails(item) {
 }
 
 function promptRestoreConflict(baseOp, occupyingItem, entityType = 'base operator') {
-  return new Promise((resolve) => {
-    restoreConflictResolver = resolve;
-    currentConflictOccupyingItem = occupyingItem;
-    currentConflictBaseOpName = baseOp.name;
+  currentConflictOccupyingItem = occupyingItem;
+  currentConflictBaseOpName = baseOp.name;
 
-    const titleEl = document.getElementById('restore-conflict-title');
-    if (titleEl) titleEl.textContent = entityType === 'parameter' ? 'Parameter Restore Conflict' : 'Base Operator Restore Conflict';
-    const typeEl = document.getElementById('restore-conflict-entity-type');
-    if (typeEl) typeEl.textContent = entityType;
+  const titleEl = document.getElementById('restore-conflict-title');
+  if (titleEl) titleEl.textContent = entityType === 'parameter' ? 'Parameter Restore Conflict' : 'Base Operator Restore Conflict';
+  const typeEl = document.getElementById('restore-conflict-entity-type');
+  if (typeEl) typeEl.textContent = entityType;
 
-    document.getElementById('restore-conflict-op-name').textContent = baseOp.name;
-    document.getElementById('restore-conflict-item-details').innerHTML = formatConflictItemDetails(occupyingItem);
+  document.getElementById('restore-conflict-op-name').textContent = baseOp.name;
+  document.getElementById('restore-conflict-item-details').innerHTML = formatConflictItemDetails(occupyingItem);
 
-    const input = document.getElementById('restore-conflict-new-name');
-    input.value = getSuggestedUniqueName(baseOp.name);
+  const input = document.getElementById('restore-conflict-new-name');
+  input.value = getSuggestedUniqueName(baseOp.name);
 
-    const errDiv = document.getElementById('restore-conflict-error');
-    errDiv.textContent = '';
-    errDiv.style.display = 'none';
+  const errDiv = document.getElementById('restore-conflict-error');
+  errDiv.textContent = '';
+  errDiv.style.display = 'none';
 
-    document.getElementById('restoreConflictModal').classList.add('active');
-    setTimeout(() => {
-      input.focus();
-      input.select();
-    }, 50);
-  });
+  setTimeout(() => {
+    input.focus();
+    input.select();
+  }, 50);
+  return awaitModal('restoreConflictModal');
 }
 
 function handleRestoreRenameClick() {
@@ -420,14 +417,9 @@ function applyConflictResolution(resolution, occupyingItem) {
 }
 
 function resolveRestoreConflict(action, newName) {
-  document.getElementById('restoreConflictModal').classList.remove('active');
-  if (restoreConflictResolver) {
-    const res = restoreConflictResolver;
-    restoreConflictResolver = null;
-    currentConflictOccupyingItem = null;
-    currentConflictBaseOpName = '';
-    res({ action, newName });
-  }
+  currentConflictOccupyingItem = null;
+  currentConflictBaseOpName = '';
+  resolveModal('restoreConflictModal', { action, newName });
 }
 
 function insertPmIntoWmTable(defaultPm) {

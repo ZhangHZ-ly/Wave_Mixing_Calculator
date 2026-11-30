@@ -7,6 +7,7 @@ from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.hyperbolic import cosh, sinh, tanh
 from sympy.functions.elementary.miscellaneous import sqrt
 from sympy.functions.elementary.trigonometric import cos, sin
+from sympy.printing.latex import latex
 from tokenize import NUMBER, NAME, OP
 from sympy.parsing.sympy_parser import (
     convert_xor,
@@ -159,3 +160,8 @@ def safe_subs(expr, subs: Dict[Any, Any]):
         return expr.subs(subs)
     except Exception:
         return expr
+
+
+def display_latex(expr, subs: Dict[Any, Any]) -> str:
+    """LaTeX of an expression shown with its display names."""
+    return latex(safe_subs(expr, subs))

@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -10,22 +10,24 @@ from calculator import (
     eval_single_mode,
     eval_pattern_form,
     eval_wave_mixing,
-    eval_wave_mixing_assertions,
-    eval_wave_mixing_cascade,
     save_latest_pf_variable,
-    save_latest_wm_variable,
-    save_latest_assert_variable,
-    assertion_exp_latex,
+    save_latest_variable,
+    exp_latex,
     TWM_SOLVERS,
     FWM_SOLVER,
-    normalize_process,
-    process_is_dc,
-    is_degenerate,
     condition_conflicts,
     assertion_conflicts,
-    order_text,
+    insufficient_orders,
+    ASSERTION_KEYS,
+    cascade_config,
+    plot_parameters,
+    plot_data,
+    section_data,
+    figure,
+    combine,
+    render,
+    title_svg,
 )
-
 
 app = FastAPI(title="Quantum Operator Calculator")
 
@@ -90,7 +92,7 @@ class NamedExprDef(BaseModel):
 
 
 class SaveVarRequest(BaseModel):
-    workspace: str
+    workspace: str  # 'tab2', 'tab3', 'tab3_assert' (under assertions) or 'tab3_plot' (Plot Output expression)
     id: str
 
 
@@ -103,9 +105,12 @@ class PatternFormRequest(BaseModel):
     expand: bool = False
 
 
+Process = Literal['twm_dc', 'twm_fc', 'fwm']
+
+
 class WaveMixingRequest(BaseModel):
     text: str
-    process: Optional[str] = None
+    process: Process = 'twm_dc'
     mismatch: bool = False
     order: int = 1
     use_gain: bool = False
@@ -116,6 +121,10 @@ class WaveMixingRequest(BaseModel):
     operators: List[OperatorDef] = []
     mm_operators: List[MMOperatorDef] = []
     named_expressions: List[NamedExprDef] = []
+    # cascaded stage: the further evolution time (None: no cascade) and the phases (phi_0, phi_1,
+    # phi_2) of the input operators (real numbers or symbols, '' for 0)
+    cascade_symbol: Optional[str] = None
+    cascade_phases: List[str] = ['', '', '']
 
 
 class AssertionRequest(WaveMixingRequest):
@@ -133,12 +142,7 @@ class AssertionRequest(WaveMixingRequest):
 
 class AssertExpRequest(BaseModel):
     use_gain: bool = False
-
-
-class CascadeRequest(AssertionRequest):
-    cascade_symbol: str
-    # phases (phi_0, phi_1, phi_2) of the input operators: real numbers or symbols, '' for 0
-    cascade_phases: List[str] = ['', '', '']
+    workspace: Literal['tab3_assert', 'tab3_plot'] = 'tab3_assert'
 
 
 @app.get("/")
@@ -196,148 +200,47 @@ def api_pattern_form(req: PatternFormRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.post("/api/wave_mixing")
-def api_wave_mixing(req: WaveMixingRequest):
+def _wm_fields(req: WaveMixingRequest) -> Dict[str, Any]:
+    return {'text': req.text, 'order': req.order, 'process': req.process, 'mismatch': req.mismatch,
+            'single_mode': req.single_mode, 'degenerate': req.degenerate,
+            'symbols': [s.model_dump() for s in req.symbols],
+            'operators': [op.model_dump() for op in req.operators],
+            'mm_operators': [mm.model_dump() for mm in req.mm_operators],
+            'named_expressions': [ne.model_dump() for ne in req.named_expressions]}
+
+
+def _wave_mixing(req: WaveMixingRequest, workspace: str, assertions: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     try:
-        proc = normalize_process(req.process)
-        is_dc = process_is_dc(proc)
-        latex_curr, latex_t, latex_g, leading_order, sol_len, res_order, warnings = eval_wave_mixing(
-            req.text,
-            dc=is_dc,
-            mismatch=req.mismatch,
-            order=req.order,
-            use_gain=req.use_gain,
-            single_mode=req.single_mode,
-            degenerate=req.degenerate,
-            symbols=[s.model_dump() for s in req.symbols],
-            operators=[op.model_dump() for op in req.operators],
-            mm_operators=[mm.model_dump() for mm in req.mm_operators],
-            named_expressions=[ne.model_dump() for ne in req.named_expressions],
-            process=proc,
-        )
-        lead_ord = order_text(leading_order)
-        return {
-            "latex": str(latex_curr),
-            "latex_t": str(latex_t),
-            "latex_g": str(latex_g),
-            "leading_order": lead_ord,
-            # accuracy order of the result (the product rule may lower it below the preset)
-            "order": order_text(res_order),
-            "sol_len": int(sol_len),
-            "warnings": warnings,
-            "process": proc,
-            "single_mode": bool(req.single_mode),
-            "degenerate": is_degenerate(proc, req.single_mode, req.degenerate),
-        }
+        return eval_wave_mixing(**_wm_fields(req), use_gain=req.use_gain, assertions=assertions,
+                                cascade=cascade_config(req.cascade_symbol, req.cascade_phases), workspace=workspace)
     except Exception as e:
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/wave_mixing")
+def api_wave_mixing(req: WaveMixingRequest):
+    return _wave_mixing(req, 'tab3')
 
 
 @app.post("/api/wave_mixing/assert")
 def api_wave_mixing_assert(req: AssertionRequest):
-    try:
-        proc = normalize_process(req.process)
-        is_dc = process_is_dc(proc)
-        latex_curr, latex_t, latex_g, leading_order, sol_len, res_order, warnings = eval_wave_mixing_assertions(
-            req.text,
-            dc=is_dc,
-            mismatch=req.mismatch,
-            order=req.order,
-            use_gain=req.use_gain,
-            single_mode=req.single_mode,
-            degenerate=req.degenerate,
-            coherent_drive=req.coherent_drive,
-            vacuum_signal=req.vacuum_signal,
-            vacuum_other_weak=req.vacuum_other_weak,
-            seed_mode=req.seed_mode,
-            seed_vac_c=req.seed_vac_c,
-            seed_observed=req.seed_observed,
-            symbols=[s.model_dump() for s in req.symbols],
-            operators=[op.model_dump() for op in req.operators],
-            mm_operators=[mm.model_dump() for mm in req.mm_operators],
-            named_expressions=[ne.model_dump() for ne in req.named_expressions],
-            process=proc,
-        )
-        lead_ord = order_text(leading_order)
-        return {
-            "latex": str(latex_curr),
-            "latex_t": str(latex_t),
-            "latex_g": str(latex_g),
-            "leading_order": lead_ord,
-            # accuracy order of the result (the product rule may lower it below the preset)
-            "order": order_text(res_order),
-            "sol_len": int(sol_len),
-            "warnings": warnings,
-            "process": proc,
-            "single_mode": bool(req.single_mode),
-            "degenerate": is_degenerate(proc, req.single_mode, req.degenerate),
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@app.post("/api/wave_mixing/cascade")
-def api_wave_mixing_cascade(req: CascadeRequest):
-    try:
-        proc = normalize_process(req.process)
-        is_dc = process_is_dc(proc)
-        latex_curr, latex_t, latex_g, leading_order, sol_len, res_order, warnings = eval_wave_mixing_cascade(
-            req.text,
-            dc=is_dc,
-            mismatch=req.mismatch,
-            order=req.order,
-            use_gain=req.use_gain,
-            single_mode=req.single_mode,
-            degenerate=req.degenerate,
-            cascade_symbol=req.cascade_symbol,
-            cascade_phases=req.cascade_phases,
-            coherent_drive=req.coherent_drive,
-            vacuum_signal=req.vacuum_signal,
-            vacuum_other_weak=req.vacuum_other_weak,
-            seed_mode=req.seed_mode,
-            seed_vac_c=req.seed_vac_c,
-            seed_observed=req.seed_observed,
-            symbols=[s.model_dump() for s in req.symbols],
-            operators=[op.model_dump() for op in req.operators],
-            mm_operators=[mm.model_dump() for mm in req.mm_operators],
-            named_expressions=[ne.model_dump() for ne in req.named_expressions],
-            process=proc,
-        )
-        lead_ord = order_text(leading_order)
-        return {
-            "latex": str(latex_curr),
-            "latex_t": str(latex_t),
-            "latex_g": str(latex_g),
-            "leading_order": lead_ord,
-            # accuracy order of the result (the product rule may lower it below the preset)
-            "order": order_text(res_order),
-            "sol_len": int(sol_len),
-            "warnings": warnings,
-            "process": proc,
-            "single_mode": bool(req.single_mode),
-            "degenerate": is_degenerate(proc, req.single_mode, req.degenerate),
-            "cascade_symbol": req.cascade_symbol,
-            "cascade_phases": req.cascade_phases,
-        }
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=400, detail=str(e))
+    return _wave_mixing(req, 'tab3_assert', {k: getattr(req, k) for k in ASSERTION_KEYS})
 
 
 @app.post("/api/wave_mixing/check")
 def api_wave_mixing_check(req: WaveMixingRequest):
     try:
-        named = [ne.model_dump() for ne in req.named_expressions]
+        f = _wm_fields(req)
+        named = f['named_expressions']
         ops = [op.name for op in req.operators] + [mm.name for mm in req.mm_operators]
         return {
             "condition_conflicts": condition_conflicts(
                 req.text, named, req.process, req.single_mode, req.degenerate),
             "assertion_conflicts": assertion_conflicts(req.text, named, ops, req.process),
+            "insufficient_orders": insufficient_orders(
+                req.text, req.order, f['symbols'], f['operators'], named, req.process),
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -346,7 +249,7 @@ def api_wave_mixing_check(req: WaveMixingRequest):
 @app.post("/api/wave_mixing/assert/exp")
 def api_wave_mixing_assert_exp(req: AssertExpRequest):
     try:
-        return {"latex": assertion_exp_latex(req.use_gain)}
+        return {"latex": exp_latex(req.use_gain, req.workspace)}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -354,13 +257,121 @@ def api_wave_mixing_assert_exp(req: AssertExpRequest):
 @app.post("/api/variable/save")
 def api_save_variable(req: SaveVarRequest):
     try:
-        if req.workspace == 'tab3':
-            save_latest_wm_variable(req.id)
-        elif req.workspace == 'tab3_assert':
-            save_latest_assert_variable(req.id)
+        if req.workspace in ('tab3', 'tab3_assert', 'tab3_plot'):
+            save_latest_variable(req.workspace, req.id)
         else:
             save_latest_pf_variable(req.id)
         return {"status": "ok"}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class PlotParam(BaseModel):
+    key: str
+    value: str = ''  # a value, discrete values, a range a~b / a-b, or blank
+    label: str = ''  # axis / legend title ($...$ as LaTeX), blank: the parameter
+    # treatment of complex values: 'auto', 're', 'im', 'abs', 'arg', or 'reim' (a range of complex
+    # corners: the rectangle, or a line of constant Re / Im) / 'absarg' (a range of moduli: the disk,
+    # or one modulus: the circle)
+    component: str = 'auto'
+
+
+class PlotRequest(AssertionRequest):
+    params: List[PlotParam] = []  # in table order, which sets the plot roles
+    component: str = 'auto'  # treatment of a complex expectation value
+    title: str = ''
+    ytitle: str = ''
+
+
+class RenderRequest(BaseModel):
+    spec: Dict[str, Any]
+    format: str = 'svg'  # 'svg' or 'png'
+    rasterize: bool = False
+
+
+class TitleRequest(BaseModel):
+    text: str
+    size: float = 12
+
+
+class SectionRequest(BaseModel):
+    spec: Dict[str, Any]  # a 3D plot specification
+    start: str = ''  # "x, y" ends of a line (Cartesian surface)
+    end: str = ''
+    angle: str = ''  # angle of a line through the origin (polar surface)
+
+
+class CombineRequest(BaseModel):
+    specs: List[Dict[str, Any]]
+    title: str = ''
+    legend_title: str = ''
+    dual_y: bool = False
+    ylabel: str = ''
+    check: bool = False
+
+
+def _plot_req(req: PlotRequest) -> Dict[str, Any]:
+    keys = ('use_gain', 'seed_mode', 'seed_vac_c', 'seed_observed', 'cascade_symbol', 'cascade_phases')
+    return {**_wm_fields(req), **{k: getattr(req, k) for k in keys}}
+
+
+def _rendered(spec: Dict[str, Any], fmt: str, rasterize: bool = False) -> Dict[str, Any]:
+    return {'format': fmt, 'image': render(spec, fmt, rasterize)}
+
+
+@app.post("/api/wave_mixing/plot/params")
+def api_plot_params(req: PlotRequest):
+    try:
+        return plot_parameters(_plot_req(req))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/wave_mixing/plot")
+def api_plot(req: PlotRequest):
+    try:
+        data = plot_data(_plot_req(req), [p.model_dump() for p in req.params],
+                         {'component': req.component, 'title': req.title, 'ytitle': req.ytitle})
+        if data['kind'] == 'expr':
+            return data
+        spec = figure(data)
+        return {'kind': data['kind'], 'spec': spec, 'is_real': data['is_real'], 'component': spec['component'],
+                **_rendered(spec, 'png' if data['kind'] == '3d' else 'svg')}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/plot/render")
+def api_plot_render(req: RenderRequest):
+    try:
+        return _rendered(req.spec, req.format, req.rasterize)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/plot/title")
+def api_plot_title(req: TitleRequest):
+    try:
+        return {'image': title_svg(req.text, req.size)}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/plot/section")
+def api_plot_section(req: SectionRequest):
+    try:
+        data = section_data(req.spec, req.start, req.end, req.angle)
+        spec = figure(data)
+        return {'spec': spec, 'is_real': data['is_real'], **_rendered(spec, 'svg')}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/plot/combine")
+def api_plot_combine(req: CombineRequest):
+    try:
+        res = combine(req.specs, req.title, req.legend_title, req.dual_y, req.ylabel, req.check)
+        return res if req.check else {'spec': res, **_rendered(res, 'svg')}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

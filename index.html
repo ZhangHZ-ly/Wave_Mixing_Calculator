@@ -359,6 +359,9 @@ window.addEventListener('error', function(e) {
       <button class="subtab-btn" id="subtab-btn-assertions" onclick="switchWmSubTab('wm-sub-assertions')">
         <span>Input State Assertions</span>
       </button>
+      <button class="subtab-btn" id="subtab-btn-plot" onclick="switchWmSubTab('wm-sub-plot')">
+        <span>Output Plot / Evaluation</span>
+      </button>
     </div>
 
     <!-- Sub-Panel 1: Defined Expressions -->
@@ -435,6 +438,7 @@ window.addEventListener('error', function(e) {
         </div>
 
         <!-- Coherent seeding of a separate weak mode, split from the multimode sums -->
+        <div id="assert-seed-slot">
         <div id="assert-seed-row" class="assert-seed-row">
           <label class="checkbox-label" for="assert-seed">
             <input type="checkbox" id="assert-seed" onchange="updateAssertLabels()">
@@ -449,6 +453,7 @@ window.addEventListener('error', function(e) {
             <span>Single-mode operators in the expression are the seeded mode</span>
           </label>
           <span id="assert-seed-note" class="form-tip"></span>
+        </div>
         </div>
 
         <div class="btn-group">
@@ -485,6 +490,133 @@ window.addEventListener('error', function(e) {
               </button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sub-Panel 3: Plot Output -->
+    <div class="subtab-panel" id="wm-sub-plot">
+      <div class="card">
+        <div class="card-title">
+          <span>Plot Output</span>
+        </div>
+        <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: 1rem;">
+        Calculate an expression in the main area first: Plot Output uses the last calculation. The plot asserts coherent drive and vacuum multimode field at the input.
+        </p>
+        <div id="plot-source" class="plot-source"></div>
+        <div id="plot-seed-slot"></div>
+
+        <div class="btn-group" style="margin-bottom: 0.75rem;">
+          <button class="btn btn-secondary btn-sm" onclick="loadPlotParams()">Reload Parameters</button>
+          <button id="plot-gain-toggle-btn" class="btn btn-secondary btn-sm" onclick="togglePlotGain()">Parameters in terms of gain</button>
+        </div>
+        <div id="plot-params" class="plot-params"></div>
+        <p class="form-tip" style="margin: 0.5rem 0 1rem;">
+          Tips: Separate discrete values with commas or spaces, or join two numbers with <code>~</code> or <code>;</code> for ranged parameters.
+        </p>
+
+        <div class="plot-run-row">
+          <input id="plot-ytitle" type="text" class="plot-title-input" placeholder="Y-axis label" spellcheck="false" autocomplete="off"
+                 title="Title of the expectation value axis ($...$ as LaTeX)">
+          <input id="plot-title" type="text" class="plot-title-input" placeholder="Title" spellcheck="false" autocomplete="off"
+                 title="Title of the figure ($...$ as LaTeX); blank: the main input">
+          <label class="plot-component-label" for="plot-component">Complex output treatment</label>
+          <select id="plot-component" class="plot-component" title="Component of a complex expectation value">
+            <option value="auto">Auto (Re if real, else abs)</option>
+            <option value="re">Re</option>
+            <option value="im">Im</option>
+            <option value="abs">abs</option>
+            <option value="arg">arg</option>
+          </select>
+          <span id="plot-run-wrap" class="plot-run-wrap">
+            <button id="plot-run-btn" class="btn btn-primary" onclick="runPlot()">Plot / Calculate</button>
+            <span class="plot-legal-tip"><strong>Legal input formats:</strong>
+              <ul>
+                <li>Specified number in part of inputs, blank in the other (expression output)</li>
+                <li>Up to 3 discrete or ranged inputs, including at most 1 ranged, with all other inputs specified</li>
+                <li>2 ranged inputs, or 1 ranged input over the complex plane (Re/Im or abs/arg), with all other inputs specified (3D surface plot)</li>
+              </ul>
+            </span>
+          </span>
+        </div>
+
+        <div class="output-box" style="margin-top: 1.25rem;">
+          <div class="output-header">
+            <span>Result</span>
+            <span id="plot-tag" class="badge badge-gray">No result yet</span>
+          </div>
+          <div id="plot-view" class="output-content plot-view">
+            <span style="color: var(--text-secondary); font-size: 0.95rem;">Assign the parameters and click Plot / Calculate...</span>
+          </div>
+          <div id="plot-section-controls" class="plot-subplot-controls plot-size-row" hidden>
+            <span>Section</span>
+            <span id="plot-section-line">from <span id="plot-section-coords"></span> =
+              <input id="plot-section-start" type="text" class="plot-section-input" spellcheck="false" autocomplete="off" title="x, y (or a complex number x + y i)"> to
+              <input id="plot-section-end" type="text" class="plot-section-input" spellcheck="false" autocomplete="off" title="x, y (or a complex number x + y i)"></span>
+            <span id="plot-section-polar">at <span id="plot-section-angle-name"></span> =
+              <input id="plot-section-angle" type="text" class="plot-section-input" spellcheck="false" autocomplete="off"
+                     title="The values at this angle + pi are drawn at negative radii"></span>
+            <button class="btn btn-secondary btn-sm" onclick="runPlotSection()">Plot Section</button>
+          </div>
+          <div id="plot-subplot-controls" class="plot-subplot-controls" hidden>
+            <div class="plot-size-row">
+              <span>Figure</span>
+              <input id="subplot-width" type="number" min="1" step="0.5" onchange="onSubplotSizeChange()"> ×
+              <input id="subplot-height" type="number" min="0" step="0.5" onchange="onSubplotSizeChange()"> in
+              <span style="margin-left: 1rem;">Grid</span>
+              <input id="subplot-rows" type="number" min="0" step="1" onchange="onSubplotSizeChange()"> ×
+              <input id="subplot-cols" type="number" min="0" step="1" onchange="onSubplotSizeChange()">
+              <span class="form-tip">(height and rows × columns 0: automatic)</span>
+            </div>
+            <div class="plot-size-row">
+              <span>Title</span>
+              <input id="subplot-title" type="text" class="plot-title-input" spellcheck="false" autocomplete="off"
+                     title="Title of the whole figure ($...$ as LaTeX); blank: none" onchange="onSubplotTitleChange()">
+              <span style="margin-left: 1rem;">Gap</span>
+              <input id="subplot-gap" type="number" min="0" step="0.05" onchange="onSubplotSizeChange()"> in
+              <label class="checkbox-label" for="subplot-labels" style="margin-left: 1rem;">
+                <input type="checkbox" id="subplot-labels" onchange="onSubplotSizeChange()"> Cell labels (a), (b), ...
+              </label>
+            </div>
+            <table class="custom-table plot-cells-table">
+              <thead><tr><th style="width: 50px;" class="col-center">#</th><th>Plot object</th><th style="width: 110px;">Column span</th><th style="width: 110px;">Row span</th><th style="width: 160px;" class="col-center">Actions</th></tr></thead>
+              <tbody id="subplotCellsBody"></tbody>
+            </table>
+          </div>
+          <div id="plot-footer" class="output-footer" hidden>
+            <div id="plot-expr-actions" class="btn-group">
+              <button id="plot-result-gain-btn" class="btn btn-secondary btn-sm" onclick="togglePlotResultGain()">Display in terms of gain</button>
+              <button id="plot-result-exp-btn" class="btn btn-secondary btn-sm" onclick="togglePlotResultExp()">Display in exponentials</button>
+              <button class="btn btn-secondary btn-sm" onclick="copyLatex(plotResultLatex)">Copy LaTeX</button>
+              <button id="plot-table-btn" class="btn btn-success btn-sm" onclick="openSaveAnswerModal('plot')">Save to Table</button>
+            </div>
+            <div id="plot-figure-actions" class="btn-group">
+              <input id="plot-object-name" type="text" class="plot-name-input" placeholder="Object name" spellcheck="false" autocomplete="off">
+              <button id="plot-save-btn" class="btn btn-success btn-sm" onclick="savePlotObject()" title="Save the shown plot or subplot as a plot object">Save Plot Object</button>
+              <button class="btn btn-secondary btn-sm" onclick="downloadPlotSvg()">Download SVG</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="btn-group" style="margin-top: 1.25rem;">
+          <button class="btn btn-secondary btn-sm" onclick="showSubplot()">Show Subplot</button>
+          <button class="btn btn-secondary btn-sm" onclick="clearSubplot()">Clear Subplot</button>
+          <button id="plot-combine-btn" class="btn btn-secondary btn-sm" onclick="openPlotCombine()" disabled
+                  title="Combine the 2D plots selected in the table into one plot">Combine Selected (0)</button>
+        </div>
+        <div class="table-responsive" style="margin-top: 0.75rem;">
+          <table class="custom-table" id="plotObjectsTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;"></th>
+                <th style="width: 180px;">Plot Object</th>
+                <th style="width: 140px;">Type</th>
+                <th>Variables</th>
+                <th style="width: 370px;" class="col-center">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="plotObjectsBody"></tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -689,12 +821,61 @@ window.addEventListener('error', function(e) {
   </div>
 </div>
 
+<!-- Plot Output: plot object details -->
+<div id="plotInfoModal" class="modal-overlay">
+  <div class="modal plot-info-modal">
+    <div class="modal-header">
+      <span id="plotInfoModalTitle">Plot Object</span>
+      <button class="modal-close-btn" onclick="closeModal('plotInfoModal')">&times;</button>
+    </div>
+    <div id="plotInfoBody" class="modal-body"></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary btn-sm" onclick="closeModal('plotInfoModal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Plot Output: combined plot -->
+<div id="plotCombineModal" class="modal-overlay">
+  <div class="modal">
+    <div class="modal-header">
+      <span>Combined Plot</span>
+      <button class="modal-close-btn" onclick="closeModal('plotCombineModal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="plot-combine-note" class="form-tip" style="margin-bottom: 0.75rem;"></p>
+      <div class="form-group" style="margin-bottom: 0.75rem;">
+        <label for="plot-combine-title">Plot title</label>
+        <input type="text" id="plot-combine-title" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="form-group" style="margin-bottom: 0.75rem;">
+        <label for="plot-combine-legend">Legend title</label>
+        <input type="text" id="plot-combine-legend" spellcheck="false" autocomplete="off">
+      </div>
+      <label id="plot-combine-dual-group" class="checkbox-label" for="plot-combine-dual" style="margin-bottom: 0.75rem;">
+        <input type="checkbox" id="plot-combine-dual" onchange="updatePlotCombineY()">
+        <span>Dual y axis</span>
+      </label>
+      <div id="plot-combine-y-group" class="form-group" style="margin-bottom: 0.75rem;">
+        <label for="plot-combine-ytitle">Common y-axis label (the y-axis labels differ)</label>
+        <input type="text" id="plot-combine-ytitle" spellcheck="false" autocomplete="off">
+      </div>
+      <span class="form-tip">Titles take <code>$...$</code> as LaTeX.</span>
+      <div id="plot-combine-error" class="plot-combine-error"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary btn-sm" onclick="closeModal('plotCombineModal')">Cancel</button>
+      <button class="btn btn-success btn-sm" onclick="runPlotCombine()">Combine</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal 6: Perturbation Order Inconsistency Warning Modal -->
 <div id="orderWarningModal" class="modal-overlay">
   <div class="modal" style="max-width: 520px;">
     <div class="modal-header">
       <span style="color: #b45309; font-weight: 700;">Perturbation Order Inconsistency Warning</span>
-      <button class="modal-close-btn" onclick="closeOrderWarningModal(false)">&times;</button>
+      <button class="modal-close-btn" onclick="resolveModal('orderWarningModal', false)">&times;</button>
     </div>
     <div class="modal-body">
       <p style="margin-bottom: 0.75rem; font-size: 0.95rem; color: var(--text-primary);">
@@ -706,8 +887,8 @@ window.addEventListener('error', function(e) {
       </p>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-secondary btn-sm" onclick="closeOrderWarningModal(false)">Cancel</button>
-      <button class="btn btn-warning btn-sm" onclick="closeOrderWarningModal(true)">Force Continue</button>
+      <button class="btn btn-secondary btn-sm" onclick="resolveModal('orderWarningModal', false)">Cancel</button>
+      <button class="btn btn-warning btn-sm" onclick="resolveModal('orderWarningModal', true)">Force Continue</button>
     </div>
   </div>
 </div>
@@ -717,7 +898,7 @@ window.addEventListener('error', function(e) {
   <div class="modal" style="max-width: 520px;">
     <div class="modal-header">
       <span id="warn-condition-title" style="color: #b91c1c; font-weight: 700;">Condition Inconsistency Warning</span>
-      <button class="modal-close-btn" onclick="closeConditionWarningModal(false)">&times;</button>
+      <button class="modal-close-btn" onclick="resolveModal('conditionWarningModal', false)">&times;</button>
     </div>
     <div class="modal-body">
       <p id="warn-condition-intro" style="margin-bottom: 0.75rem; font-size: 0.95rem; color: var(--text-primary);">
@@ -729,8 +910,8 @@ window.addEventListener('error', function(e) {
       </p>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-secondary btn-sm" onclick="closeConditionWarningModal(false)">Cancel</button>
-      <button class="btn btn-danger btn-sm" onclick="closeConditionWarningModal(true)">Force Continue</button>
+      <button class="btn btn-secondary btn-sm" onclick="resolveModal('conditionWarningModal', false)">Cancel</button>
+      <button class="btn btn-danger btn-sm" onclick="resolveModal('conditionWarningModal', true)">Force Continue</button>
     </div>
   </div>
 </div>
@@ -790,7 +971,9 @@ window.addEventListener('error', function(e) {
   <script src="/static/js/tables.js"></script>
   <script src="/static/js/tab1_single.js"></script>
   <script src="/static/js/tab2_pf.js"></script>
-  <script src="/static/js/tab3_wm.js"></script>
+  <script src="/static/js/tab3_wm/general.js"></script>
+  <script src="/static/js/tab3_wm/assertions.js"></script>
+  <script src="/static/js/tab3_wm/plot.js"></script>
   <script src="/static/js/main.js"></script>
 
 </body>

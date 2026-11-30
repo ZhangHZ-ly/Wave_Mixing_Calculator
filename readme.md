@@ -38,13 +38,14 @@ Calc/
 │   ├── op_pattern/          #   Layer 1: operator patterns (BosonPat, FermionPat, BosonNum, ...)
 │   ├── pattern_perturb/     #   Layer 2: pattern form (PF, pf) and perturbative expansion (PE)
 │   ├── parametric_multimode/#   Layer 3: multimode wave-mixing processors and solvers
-│   │   └── numeric/         #     Exact numerical evolution of given input states
+│   │   └── numeric/         #     Exact numerical evolution of given input states; grouped evaluation
 │   ├── jacobi/              #   Jacobi elliptic functions and their polynomial algebra
 │   ├── twm_dual_stimulated.py#  Three-wave mixing with two strong inputs
 │   ├── dsolve_pm.py         #   ODE solvers for polynomial × (hyperbolic) trigonometric sources
 │   └── wm_variables.py      #   Shared symbols: a_0, a_1, a_2, t, χ, Δk, n_m, g
-├── calculator/              # Backend glue between the web UI and cas_qwm (parsing, presets, assertions)
-├── static/                  # Front-end assets (CSS, JavaScript; optional local KaTeX)
+├── calculator/              # Backend glue between the web UI and cas_qwm
+│   └── wave_mixing/         #   Tab 3: parsing, evaluation, kept results, cascaded stages, assertions, plots
+├── static/                  # Front-end assets (CSS, JavaScript by tab, e.g. js/tab3_wm/; optional local KaTeX)
 ├── index.html               # Single-page web interface
 ├── main.py                  # FastAPI server
 ├── setup_offline.py         # Downloads KaTeX (and optionally pip wheels) for offline use
@@ -60,7 +61,7 @@ Calc/
 - **Python ≥ 3.10** (developed and tested with Python 3.12)
 - A modern web browser (Chrome, Edge, Firefox, Safari)
 
-The Python dependencies are SymPy (`sympy==1.14.0`, with `mpmath`) for the symbolic engine, and FastAPI + Uvicorn for the web server. Exact versions are pinned in [requirements.txt](requirements.txt).
+The Python dependencies are SymPy (`sympy==1.14.0`, with `mpmath`) for the symbolic engine, NumPy and SciPy for the numerical evaluation (exact numerical evolution, Plot Output), matplotlib for the plots, and FastAPI + Uvicorn for the web server. Exact versions are pinned in [requirements.txt](requirements.txt).
 
 ### 1. Get the code
 
@@ -86,7 +87,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-If you only want to use the `cas_qwm` library from Python (without the web interface), `pip install sympy==1.14.0` is sufficient; then import it from the repository root (or add the repository root to `PYTHONPATH`).
+If you only want to use the `cas_qwm` library from Python (without the web interface), `pip install sympy==1.14.0` is sufficient for the symbolic layers; the `cas_qwm.parametric_multimode.numeric` subpackage (exact numerical evolution and grouped evaluation) also needs `numpy==2.5.5` and `scipy==1.18.1`. Import the library from the repository root (or add the repository root to `PYTHONPATH`).
 
 ### 4. (Optional) Offline setup
 
@@ -287,6 +288,33 @@ Results evaluated under assertions are expectation values. Besides **Display in 
 
 An asserted expression can be referenced in later Tab 3 inputs like any saved expression. When an input combines an asserted expression with content under no assertions (e.g. `a_s`, or saved expressions of operators) or with an asserted expression of another configuration, an *Assertion Inconsistency Warning* lists the mixed items before the calculation; you can cancel or force continue. Seeding is not compared, so an expression asserted only by seeding is treated like an unasserted one. Under the Single Mode preset, a seeded expression saved under Multimode keeps only its seeded modes (the multimode rest and $n_m$ are set to zero); a degenerate seed is evaluated again from its source input in degenerate single-mode processing. The seed's degeneracy must match that of the preset, otherwise the calculation stops with an error.
 
+#### Step 5 — Plot Output
+
+The **Plot Output** sub-tab calculates or plots the expectation value of the last calculation in the main area (its input and presets, including a cascaded stage) with the drive in a coherent state and the multimode weak fields in vacuum. The coherent seeding row is the same as in the assertions, and its choice applies to both. Expressions with custom boson or fermion modes are not accepted.
+
+The parameters of the expectation value are listed in a table: each has its values, an axis / legend title (`$...$` as LaTeX; blank: the parameter) and, if it is not known to be real, the treatment of complex values: Auto, Re, Im, abs or arg on an axis (Auto: Re of real values, abs otherwise) and in a legend (Auto: the full values), or Re/Im and abs/arg for ranges in the complex plane. The values are
+
+- blank;
+- a value, e.g. `0.5`, `pi/2` or `1+0.5i`;
+- discrete values separated by commas or spaces, e.g. `1, 5 10`;
+- a range `a~b` (or `a;b`), e.g. `0~2`. The ends may be complex, e.g. `-1-i ~ 1+i`: the parameter runs along the segment between them, or, treated by Re/Im, over the rectangle with these corners (a line when their real or imaginary parts are equal). Treated by abs/arg, the range is the modulus (real, e.g. `0~2`) and the argument runs over $0$ to $2\pi$; a single positive value is a modulus, with the argument $0$ to $2\pi$ as the variable.
+
+**Plot / Calculate** gives, by the kinds of the values:
+
+- single values and blanks only: the expectation value with the single values substituted (and its number when no blank is left);
+- up to three discrete or ranged parameters, at most one of them ranged, and single values for the others: a 2D plot. The ranged parameter, or else the first discrete one, is the x axis (curves for a range, points for discrete values); the next discrete parameters are drawn by color (at most 6 values: blue, red, green, gray, yellow, purple) and by line style (solid, dashed, dash-dot) or marker (dot, open square, cross), at most 3 values;
+- two ranged parameters, or one ranged parameter over the complex plane (a surface over its real and imaginary parts), and single values for the others: a 3D surface, which can be rotated by dragging. A cascade phase is drawn as the angle of polar coordinates, with the other parameter as the radius (of two phases, the first one is the angle).
+
+A 3D plot keeps its expectation value as a function of the two variables. **Plot Section** below it draws, as a 2D plot, the values on the line between two points (`x, y`, or a complex number for the Re/Im plane) within the plotted range, or, for polar coordinates, on the line through the origin at a given angle (the values at the angle $+\pi$ at negative radii).
+
+The roles follow the order of the table, which can be changed by dragging the rows; the role column shows them. For other inputs the button is disabled, and hovering over it lists the legal input formats. The y-axis and titles can be entered next to the button (`$...$` as LaTeX; blank: the expectation value and the main input). **Parameters in terms of gain** switches between the time and the gain form, each keeping its own values. A complex expectation value is plotted by the selected **Complex output treatment** (Re, Im, abs or arg; by default Re for real values, abs otherwise).
+
+The actions below the result appear once it is shown. An expression has those of the assertion result: **Display in terms of gain**, **Display in exponentials**, **Copy LaTeX** and **Save to Table**, which saves it as an asserted expression with the Plot Output assertions and the assigned values (applied again when it is rebuilt). The time / gain switch, the exponentials and saving need the drive amplitude, the coupling and the time (gain) left unassigned; otherwise the expression is shown in the form of the parameters only. A plot or subplot has **Save Plot Object** and **Download SVG**.
+
+**Save Plot Object** keeps the shown plot, with its data (and the view of a surface), or the shown subplot in the plot-object table under a name, in the browser. Each object can be shown again, added to the subplot, renamed or deleted; clicking its row shows the details of its generation (main input, presets, seeding, expectation value and parameter values). **Show Subplot** displays the subplot: the added objects become vector images (surfaces at their saved view), placed on a grid whose figure size (in inches, as in matplotlib), rows, columns and cell spans can be set, with a gap between the cells, an optional figure title (`$...$` as LaTeX) and optional cell labels (a), (b), … above the cells. A subplot saved as an object can be added to another subplot. **Download SVG** saves the shown figure. **Show Subplot**, **Clear Subplot** and **Combine Selected** are above the table.
+
+**Combine Selected** draws the 2D plots selected in the table in one plot. They need at most one legend each and the same x parameter, range and legend values; their curves are told apart by the next unused legend dimension (color, or else line style / marker, which also limits their number), with the original plot titles as the legend entries. The plot title and the legend title are entered for the combination. Two plots can share a dual y axis; otherwise differing y-axis labels need a common one.
+
 ### The variable tables
 
 Tabs 2 and 3 each have a **Defined Expressions** table holding the symbols, operators and saved expressions available to the input:
@@ -310,12 +338,17 @@ The web page talks to the FastAPI backend through JSON endpoints, which can also
 |---|---|
 | `POST /api/single_mode` | Tab 1 calculation. |
 | `POST /api/pattern_form` | Tab 2 calculation (`use_rem` for the remainder mode). |
-| `POST /api/wave_mixing` | Tab 3 evolution of an expression. Besides `text`, `process`, `mismatch`, `order` and `use_gain`, it accepts `single_mode` and `degenerate` (effective only together with `single_mode` in down-conversion). The response `order` is the accuracy order the result actually reaches. |
-| `POST /api/wave_mixing/assert` | Tab 3 evaluation under input-state assertions: `coherent_drive`, `vacuum_signal`, `vacuum_other_weak`, and the coherent seeding `seed_mode` (omitted: no seeding; down-conversion `1` signal / `0` degenerate, state transfer `1` signal / `0` pump, ignored for four-wave mixing), `seed_vac_c` (coupled mode in vacuum, else coherent) and `seed_observed`. |
-| `POST /api/wave_mixing/check` | Pre-calculation checks of a Tab 3 request: `condition_conflicts` (referenced saved expressions created under another process or single-mode setting) and `assertion_conflicts` (asserted expressions mixed with unasserted content or another assertion configuration), each a list of `{name, reason}`. |
-| `POST /api/wave_mixing/cascade` | Tab 3 cascaded-system evolution. |
-| `POST /api/wave_mixing/assert/exp` | Exponential form (LaTeX) of the latest result under assertions; `use_gain` for the gain form. |
-| `POST /api/variable/save` | Save the latest result as a named variable (`workspace`: `tab2`, `tab3`, or `tab3_assert` for the latest result under assertions). Named expressions sent with a request may carry the `assertion` configuration of an asserted expression, which is applied again when it is rebuilt. |
+| `POST /api/wave_mixing` | Tab 3 evolution of an expression. Besides `text`, `process`, `mismatch`, `order` and `use_gain`, it accepts `single_mode` and `degenerate` (effective only together with `single_mode` in down-conversion), and the cascaded stage `cascade_symbol` (the further evolution time; omitted: no cascade) with `cascade_phases` (the phases of the input operators). The response `order` is the accuracy order the result actually reaches; `has_default_ops` tells whether the default modes remain. |
+| `POST /api/wave_mixing/assert` | Tab 3 evaluation under input-state assertions: `coherent_drive`, `vacuum_signal`, `vacuum_other_weak`, and the coherent seeding `seed_mode` (omitted: no seeding; down-conversion `1` signal / `0` degenerate, state transfer `1` signal / `0` pump, ignored for four-wave mixing), `seed_vac_c` (coupled mode in vacuum, else coherent) and `seed_observed`, besides the fields of `/api/wave_mixing`. |
+| `POST /api/wave_mixing/check` | Pre-calculation checks of a Tab 3 request: `condition_conflicts` (referenced saved expressions created under another process or single-mode setting: `{name, reason}`), `assertion_conflicts` (asserted expressions mixed with unasserted content or another assertion configuration: `{name, kind}`, with `kind` `asserted` (and its `assertion`, `process` and `single_mode`), `seeded`, `saved` or `operator`; the frontend writes the reasons), and `insufficient_orders` (saved expressions, or four-wave-mixing evolved operators, recorded below the order their terms need: `{name, kind, order, required_order}`). |
+| `POST /api/wave_mixing/plot/params` | Parameters (`symbols`: `{key, latex, real, angle}`), LaTeX and the largest numbers of colors and line styles (`limits`) of the Plot Output expectation value: the fields of `/api/wave_mixing/assert`, with the assertions fixed to coherent drive and vacuum. |
+| `POST /api/wave_mixing/plot` | The same request with `params` (`[{key, value, label, component}]` in table order), `component` (`auto`, `re`, `im`, `abs`, `arg`), `title` and `ytitle`: the expression (`kind: expr`, `latex`, `numeric`; with `savable`, also `latex_t`, `latex_g` and the `assertion` configuration for `/api/variable/save` with workspace `tab3_plot`, else a `note`), or the plot specification `spec` and image (`svg`, or `png` for a surface). |
+| `POST /api/plot/render` | Image of a plot specification (`spec`, with the view of a surface) as `svg` or `png`; `rasterize` for surfaces in SVG. |
+| `POST /api/plot/title` | SVG of a figure title alone (`text`, `$...$` as LaTeX; font `size` in pt), cropped to the text: the title of a subplot. |
+| `POST /api/plot/section` | 2D section of a 3D plot specification `spec`: the line from `start` to `end` (`"x, y"`), or at `angle` for polar coordinates; returns the plot specification `spec` and an SVG. |
+| `POST /api/plot/combine` | Combined 2D plot of `specs` with `title`, `legend_title`, `dual_y` and `ylabel`; with `check`, only its legend dimension, limit and whether the y-axis labels differ. |
+| `POST /api/wave_mixing/assert/exp` | Exponential form (LaTeX) of the latest result under assertions, or of the Plot Output expression (`workspace`: `tab3_assert` or `tab3_plot`); `use_gain` for the gain form. |
+| `POST /api/variable/save` | Save the latest result as a named variable (`workspace`: `tab2`, `tab3`, `tab3_assert` for the latest result under assertions, or `tab3_plot` for the Plot Output expression). Named expressions sent with a request may carry the `assertion` configuration of an asserted expression, which is applied again when it is rebuilt. |
 | `POST /api/wave_mixing/reset` | Restore the base mode orders of the wave-mixing processors; with `{"clear": true}`, also drop all custom orders (used by *Reset Defaults*). |
 
 Example:
