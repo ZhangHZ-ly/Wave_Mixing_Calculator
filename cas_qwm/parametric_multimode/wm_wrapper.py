@@ -822,35 +822,27 @@ class WMWrapper:
             return self._matmul(other, order)
         if self.parity == other.parity:
             raise ValueError('Solution parity unbalanced')
-        res_l = defaultdict(list)
         if other.b_left:
-            e1 = (self.flip() if self.b_left else self).dict_repr
-            for (b1, d1), (b2, d2) in product(e1.items(), other.dict_repr.items()):
-                if b1 == Dagger(b2):
-                    bn = BosonNum(b1.name) + int(b1.is_annihilation)
-                    p.d_mul(res_l, d1, d2, bn, order=order)
-                elif b1.compare(b2) == 1:
-                    p.d_mul(res_l, d1, d2, b2.is_annihilation, True, order=order)
-                else:
-                    p.d_mul(res_l, d1, d2, b1.is_annihilation, True, order=order)
-            return WMWrapper(p, _sum_dl(res_l), None)
+            # the single-mode operators must not meet between the two dicts: a number operator
+            # there would be shifted through the multimode sums as if they had a single mode
+            other = other.flip()
+            if not self.b_left:
+                self = self.flip()
+        res_l = defaultdict(list)
+        if self.b_left:
+            for (b1, d1), (b2, d2) in product(self.dict_repr.items(), other.dict_repr.items()):
+                mid_dl = defaultdict(list)
+                p.d_mul(mid_dl, d1, d2, order=order)
+                for b, d in p.bd_swap(b1, _sum_dl(mid_dl), False).items():
+                    for k, v in d.items():
+                        res_l[k].append(v*(b*b2))
         else:
-            if self.b_left:
-                for (b1, d1), (b2, d2) in product(self.dict_repr.items(),
-                                                other.dict_repr.items()):
-                    mid_dl = defaultdict(list)
-                    p.d_mul(mid_dl, d1, d2, order=order)
-                    for b, d in p.bd_swap(b1, _sum_dl(mid_dl), False).items():
-                        for k, v in d.items():
-                            res_l[k].append(v*(b*b2))
-            else:
-                for (b1, d1), (b2, d2) in product(self.dict_repr.items(),
-                                                other.dict_repr.items()):
-                    for k2, v2 in d2.items():
-                        i, *exps = k2
-                        for s, b, nes in p.bt_swap(b1, i, exps):
-                            for k1, v1 in d1.items():
-                                res_l[_t_mul(k1, _tdz(i, nes))].append(v1*s*b*v2*b2)
+            for (b1, d1), (b2, d2) in product(self.dict_repr.items(), other.dict_repr.items()):
+                for k2, v2 in d2.items():
+                    i, *exps = k2
+                    for s, b, nes in p.bt_swap(b1, i, exps):
+                        for k1, v1 in d1.items():
+                            res_l[_t_mul(k1, _tdz(i, nes))].append(v1*s*b*v2*b2)
         res = WMWrapper(p, _sum_dl(res_l), None)
         return res if order is S.Infinity else res.expand(order)
 
