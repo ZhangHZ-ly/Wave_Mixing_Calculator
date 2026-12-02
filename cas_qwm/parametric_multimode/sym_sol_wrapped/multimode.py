@@ -6,7 +6,7 @@ from sympy.core.mul import Mul
 from sympy.core.containers import Dict
 from sympy.concrete.summations import Sum
 from sympy.physics.quantum.operator import Operator, HermitianOperator
-from ..op_pattern import BosonNum
+from ...op_pattern import BosonNum
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
 from functools import cached_property, lru_cache

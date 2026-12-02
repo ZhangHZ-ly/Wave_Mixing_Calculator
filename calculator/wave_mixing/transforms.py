@@ -9,7 +9,7 @@ from cas_qwm.op_pattern import BosonNum
 from cas_qwm.pattern_perturb import PF
 from cas_qwm.pattern_perturb.pattern_form import _ps, bn_simp
 from cas_qwm.parametric_multimode import WMWrapper
-from cas_qwm.parametric_multimode.wm_processor import unify_radicand
+from cas_qwm.parametric_multimode.sym_sol_wrapped.wm_processor import unify_radicand
 from cas_qwm.wm_variables import a_p, a_i, t_, nlc, pm, alpha_0, alpha_2, gain, g_hat
 from sympy.core.expr import Expr
 from sympy.core.singleton import S

@@ -5,8 +5,8 @@ from sympy.physics.quantum.boson import BosonOp
 from ...op_pattern import BosonNum
 from ...pattern_perturb import FockState
 from ...wm_variables import nm
-from ..multimode import MultimodeNum, MultimodeNum2
-from ..wm_wrapper import WMWrapper
+from ..sym_sol_wrapped.multimode import MultimodeNum, MultimodeNum2
+from ..sym_sol_wrapped.wm_wrapper import WMWrapper
 from .operators import Op, identity, diagonal, K_plus, K_minus, K_0, N_0, N_1, N_2
 
 __all__ = ['Layout', 'observable', 'initial_state', 'to_fock']
@@ -26,7 +26,7 @@ class Layout:
     """
 
     def __init__(self, processor, chains, names=None, observed=True):
-        from ..wm_solver import fwm_processor  # deferred: wm_solver imports this package's parents
+        from ..sym_sol_wrapped.wm_solver import fwm_processor  # deferred: wm_solver imports this package's parents
         if not processor.dc:
             raise ValueError('Only down-conversion and FWM processors have a numerical evolution')
         self.processor, self.chains = processor, tuple(chains)

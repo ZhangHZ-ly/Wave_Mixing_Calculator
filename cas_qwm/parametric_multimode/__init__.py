@@ -1,26 +1,22 @@
 from importlib import import_module
 from ..wm_variables import *
 from ..dsolve_pm import *
-from .multimode import *
-from .wm_processor import *
-from .wm_wrapper import *
-from .wm_solver import *
+from .sym_sol_wrapped import *
 from ..wm_variables import __all__ as _wv_all
 from ..dsolve_pm import __all__ as _dp_all
-from .multimode import __all__ as _mm_all
-from .wm_processor import __all__ as _wp_all
-from .wm_wrapper import __all__ as _ww_all
-from .wm_solver import __all__ as _ws_all
+from .sym_sol_wrapped import __all__ as _ssw_all
 
-__all__ = _wv_all + _dp_all + _mm_all + _wp_all + _ww_all + _ws_all
+__all__ = _wv_all + _dp_all + _ssw_all
 
 _NUMERIC = ['Chain', 'collective', 'pair', 'degenerate', 'Evolution', 'Layout', 'observable', 'initial_state',
             'to_fock']
 __all__ += _NUMERIC
+_LAZY = ('numeric',)
 
 
 def __getattr__(name):
-    if name == 'numeric' or name in _NUMERIC:
-        numeric = import_module(__name__ + '.numeric')
-        return numeric if name == 'numeric' else getattr(numeric, name)
+    if name in _LAZY:
+        return import_module(f'{__name__}.{name}')
+    if name in _NUMERIC:
+        return getattr(import_module(__name__ + '.numeric'), name)
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

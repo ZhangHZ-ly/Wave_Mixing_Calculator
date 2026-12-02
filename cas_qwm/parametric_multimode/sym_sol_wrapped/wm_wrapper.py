@@ -18,12 +18,12 @@ from sympy.polys.polyerrors import PolynomialError
 from sympy.polys.polytools import Poly
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
-from ..pattern_perturb import PF, PF0, PF1, pf
-from ..op_pattern import BosonNum, BosonPat, FermionPat
-from ..op_pattern.boson_pattern import fac
-from ..pattern_perturb.pattern_form import pf_add, _vpk, bn_simp
+from ...pattern_perturb import PF, PF0, PF1, pf
+from ...op_pattern import BosonNum, BosonPat, FermionPat
+from ...op_pattern.boson_pattern import fac
+from ...pattern_perturb.pattern_form import pf_add, _vpk, bn_simp
 from .multimode import MultimodeNum, MultimodeNum2, MultimodeCOP
-from ..wm_variables import alpha_0, alpha_2, betas, t_, nlc, nm, pm
+from ...wm_variables import alpha_0, alpha_2, betas, t_, nlc, nm, pm
 from .wm_processor import WMProcessor, vac_pf, _merge_dicts, _t_mul, _tdz
 
 __all__ = ['WMWrapper']

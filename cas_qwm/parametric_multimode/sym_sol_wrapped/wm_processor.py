@@ -22,12 +22,12 @@ from sympy.polys.rationaltools import together
 from sympy.simplify.radsimp import collect
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.commutator import Commutator
-from ..wm_variables import *
-from ..op_pattern import BosonNum, BosonPat, NumShift
-from ..pattern_perturb import BSC, PF, PF0, PF1, PE
-from ..pattern_perturb.pattern_form import pf_add, _vpk, _ps, _mps
-from ..pattern_perturb.perturb_expander import perturb_rec
-from ..dsolve_pm import group_terms, TR8h_selective, TR8_selective
+from ...wm_variables import *
+from ...op_pattern import BosonNum, BosonPat, NumShift
+from ...pattern_perturb import BSC, PF, PF0, PF1, PE
+from ...pattern_perturb.pattern_form import pf_add, _vpk, _ps, _mps
+from ...pattern_perturb.perturb_expander import perturb_rec
+from ...dsolve_pm import group_terms, TR8h_selective, TR8_selective
 from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.hyperbolic import cosh, sinh
 from sympy.functions.elementary.trigonometric import cos, sin
@@ -622,9 +622,16 @@ class WMProcessor:
         new_fdl = {a: defaultdict(list), self.odag(a): defaultdict(list)}
         for t, p in d.items():
             i, *exps = t
-            for s, b, nes in self.bt_swap(a, i, exps, to_left=to_left):
+            if to_left:
+                # t p a: a passes p first, then the multimode operators of t
+                for a0, p0 in zip((a, self.odag(a)), self.bp_swap(a, p, S.One, True)):
+                    if p0:
+                        for s, b, nes in self.bt_swap(a0, i, exps, to_left=True):
+                            new_fdl[b][_tdz(i, nes)].append(s * p0)
+                continue
+            for s, b, nes in self.bt_swap(a, i, exps, to_left=False):
                 key = _tdz(i, nes)
-                p_b, p_od = self.bp_swap(b, p, s, to_left)
+                p_b, p_od = self.bp_swap(b, p, s, False)
                 new_fdl[b][key].append(p_b)
                 new_fdl[self.odag(b)][key].append(p_od)
         res_fd = dict()

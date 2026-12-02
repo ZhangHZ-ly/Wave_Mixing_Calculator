@@ -38,6 +38,7 @@ Calc/
 │   ├── op_pattern/          #   Layer 1: operator patterns (BosonPat, FermionPat, BosonNum, ...)
 │   ├── pattern_perturb/     #   Layer 2: pattern form (PF, pf) and perturbative expansion (PE)
 │   ├── parametric_multimode/#   Layer 3: multimode wave-mixing processors and solvers
+│   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers
 │   │   └── numeric/         #     Exact numerical evolution of given input states; grouped evaluation
 │   ├── jacobi/              #   Jacobi elliptic functions and their polynomial algebra
 │   ├── twm_dual_stimulated.py#  Three-wave mixing with two strong inputs

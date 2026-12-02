@@ -5,10 +5,10 @@ from sympy.core.numbers import I
 from sympy.core.mul import Mul
 from sympy.functions.elementary.exponential import exp
 from sympy.physics.quantum.dagger import Dagger
-from ..pattern_perturb.pattern_form import PF, _vpk
-from ..dsolve_pm import dsd1, dsd2
+from ...pattern_perturb.pattern_form import PF, _vpk
+from ...dsolve_pm import dsd1, dsd2
 from .multimode import MultimodeNum2
-from ..wm_variables import a_p, a_s, a_i, t_, nlc, pm, gain
+from ...wm_variables import a_p, a_s, a_i, t_, nlc, pm, gain
 from .wm_processor import WMProcessor, unify_radicand
 from .wm_wrapper import WMWrapper
 

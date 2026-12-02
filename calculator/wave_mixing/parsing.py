@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from cas_qwm.op_pattern import BosonNum, BosonPat, FermionPat
 from cas_qwm.pattern_perturb.pattern_form import _vpk
 from cas_qwm.parametric_multimode import FWMSolver, MultimodeNum, TWMSolver, WMSolver, WMWrapper
-from cas_qwm.parametric_multimode.wm_processor import _tdz
+from cas_qwm.parametric_multimode.sym_sol_wrapped.wm_processor import _tdz
 from cas_qwm.wm_variables import t_, nlc, pm, nm
 from cas_qwm.pattern_perturb import PF, PF1
 from sympy.core.function import diff
