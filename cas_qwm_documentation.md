@@ -596,7 +596,7 @@ Numerical evolution of given input states under the down-conversion Hamiltonian 
 Evolution(chains, nlc, t, process='twm', **initial_state(layout, fock, seeds))
 ```
 
-`nlc` is $\chi$, `t` the time or an array of times (the results then have a leading time axis), `process` `'twm'` or `'fwm'`. The operators are those of `TWMSolver.get_sol` and `FWMSolver.sol_expr`.
+`nlc` is $\chi$, `t` the time or an array of times (the results then have a leading time axis), `process` `'twm'` or `'fwm'`. The operators are those of `TWMSolver.get_sol` and `FWMSolver.sol_expr`. `workers` sets the number of processes for large evaluations (default: half the logical CPUs, at low priority; `1`: none); scripts need no `if __name__ == '__main__'` guard.
 
 | Output | Description |
 |---|---|

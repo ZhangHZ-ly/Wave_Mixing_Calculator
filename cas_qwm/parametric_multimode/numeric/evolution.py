@@ -1,5 +1,10 @@
 """Exact evolution in the blocks of fixed sector and conserved L, with Fock or coherent drive and seeds."""
+import multiprocessing as mp
+import os
+import sys
 from collections import defaultdict
+from contextlib import contextmanager
+from functools import lru_cache
 from itertools import product
 from math import factorial, lgamma
 import numpy as np
@@ -10,6 +15,60 @@ from . import frame as _frame
 from .operators import Op
 
 __all__ = ['Evolution', 'charlier_nodes', 'coherent']
+
+_PARALLEL_WORK = 200_000
+_pools = {}
+
+
+@lru_cache(maxsize=4)
+def _worker_grid(chains, lims, total, process):
+    return Grid(chains, lims, total, process)
+
+
+def _evolve_chunk(spec, nlc, times, items):
+    grid = _worker_grid(*spec)
+    return [_expi(grid.hamiltonian(d, L, nlc), v, times) for d, L, v in items]
+
+
+_THREAD_VARS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')
+
+
+def _low_priority():
+    if sys.platform == 'win32':
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)
+    else:
+        os.nice(10)
+
+
+@contextmanager
+def _spawn_env():
+    m = sys.modules['__main__']
+    path, spec = m.__dict__.pop('__file__', None), getattr(m, '__spec__', None)
+    env = {k: os.environ.get(k) for k in _THREAD_VARS}
+    m.__spec__ = None
+    os.environ.update({k: '1' for k in _THREAD_VARS})
+    try:
+        yield
+    finally:
+        if path is not None:
+            m.__file__ = path
+        m.__spec__ = spec
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def _pool(n):
+    """Pool of n spawned single-threaded workers at low priority, kept for the session; they do
+    not re-run the caller's main script, so scripts need no __main__ guard."""
+    if n not in _pools:
+        with _spawn_env():
+            _pools[n] = mp.get_context('spawn').Pool(n, initializer=_low_priority)
+    return _pools[n]
 
 
 def charlier_nodes(lam, q):
@@ -78,11 +137,14 @@ class Evolution:
     amplitudes; polynomial observables, ODE relative tolerance rtol) or 'auto' (frame when the
     exact grid would exceed 10^4 states with a barely depleted drive, decided at the first
     evaluation, exact for non-polynomial observables).
+    workers: processes evolving the blocks of the 'exact' method in parallel when there are many
+    (default: half the logical CPUs, at low priority; 1: in this process only).
     """
 
     def __init__(self, chains, nlc, t, initial=None, seeds=None, cutoff=None, process='twm', tol=1e-12,
-                 max_dim=4_000_000, seed_nodes=None, method='auto', rtol=1e-10):
+                 max_dim=4_000_000, seed_nodes=None, method='auto', rtol=1e-10, workers=None):
         self.chains, self.process, self.tol, self.max_dim = tuple(chains), process, tol, max_dim
+        self.workers = max(int(workers or (os.cpu_count() or 2) // 2), 1)
         self.method, self.rtol, self._frames, self._auto_method = method, rtol, {}, method == 'auto'
         self.nlc = float(nlc)
         self.times = np.atleast_1d(np.asarray(t, float))
@@ -193,13 +255,22 @@ class Evolution:
     def _ensure(self, keys):
         todo = list(dict.fromkeys((fam, float(M), S) for fam, M, S in keys if (fam, float(M), S) not in self._states))
         if self.method != 'frame':
-            for fam, M, S in todo:
-                H = self.grid.hamiltonian(self._place(fam[0], S), M + fam[1], self.nlc)
-                self._states[fam, M, S] = _expi(H, self._init[fam], self.times)
+            items = [(self._place(fam[0], S), M + fam[1], self._init[fam]) for fam, M, S in todo]
+            for key, state in zip(todo, self._evolve(items)):
+                self._states[key] = state
             return
         items = [(self._ladders(self._place(fam[0], S)), M + fam[1], self._init[fam]) for fam, M, S in todo]
         for key, (phi, fr) in zip(todo, _frame.evolve(self, items) if items else ()):
             self._states[key], self._frames[key] = phi, fr
+
+    def _evolve(self, items):
+        n = min(self.workers, len(items))
+        if n < 2 or len(items) * self.grid.dim < _PARALLEL_WORK or mp.current_process().daemon:
+            return [_expi(self.grid.hamiltonian(d, L, self.nlc), v, self.times) for d, L, v in items]
+        spec = (self.chains, self.grid.lims, self.grid.total, self.process)
+        k = -(-len(items) // (4 * n))
+        chunks = [(spec, self.nlc, self.times, items[i:i + k]) for i in range(0, len(items), k)]
+        return [s for part in _pool(n).starmap(_evolve_chunk, chunks) for s in part]
 
     def _state(self, fam, M, S=()):
         self._ensure([(fam, M, S)])
@@ -316,12 +387,11 @@ class Evolution:
             self._to_exact()
         Ms, ws, alpha = self._nodes(N, alpha, nodes)
         runs, frame, res = list(self._runs(Ms, ws)), self.method == 'frame', 0
-        if frame:
-            self._ensure([(fam, M, S) for fam, M, S, _ in runs])
-            zero = np.zeros(self.grid.dim, complex)
-            self._ensure([b[:3] for fam, M, S, _ in runs
-                          for d2, L2 in op.apply(self.grid, self._place(fam[0], S), M + fam[1], zero)
-                          for b in self._bras(M, S, d2, L2, alpha)])
+        zero = np.zeros(self.grid.dim, complex)
+        self._ensure([(fam, M, S) for fam, M, S, _ in runs] +
+                     [b[:3] for fam, M, S, _ in runs
+                      for d2, L2 in op.apply(self.grid, self._place(fam[0], S), M + fam[1], zero)
+                      for b in self._bras(M, S, d2, L2, alpha)])
         for fam, M, S, w in runs:
             v, d = self._state(fam, M, S), self._place(fam[0], S)
             src = self._frames[fam, float(M), S] if frame else None
