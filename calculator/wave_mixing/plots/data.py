@@ -2,7 +2,7 @@
 Plot data of Tab 3: expectation values of the last calculated expression with the drive in a
 coherent state and the multimode weak fields in vacuum (plus the seeding option). The parameter
 texts are parsed, sampled and classified here and evaluated by
-cas_qwm.parametric_multimode.numeric.grouped_evaluation; processing makes the figures.
+cas_qwm.parametric_multimode.grouped_evaluation; processing makes the figures.
 """
 from __future__ import annotations
 import json
@@ -16,7 +16,7 @@ from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.fermion import FermionOp
 
 from cas_qwm.op_pattern import BosonPat, FermionPat
-from cas_qwm.parametric_multimode.numeric.grouped_evaluation import U, V, Surface, _pack, curves, surface
+from cas_qwm.parametric_multimode.grouped_evaluation import U, V, Surface, _pack, curves, surface
 from cas_qwm.wm_variables import gain, nlc, t_
 from ...common import display_latex, is_valid_variable_name
 from ..eval import assign_values, cascade_config, evaluate_context, prepare_evaluation

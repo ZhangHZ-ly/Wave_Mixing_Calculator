@@ -39,7 +39,8 @@ Calc/
 │   ├── pattern_perturb/     #   Layer 2: pattern form (PF, pf) and perturbative expansion (PE)
 │   ├── parametric_multimode/#   Layer 3: multimode wave-mixing processors and solvers
 │   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers
-│   │   └── numeric/         #     Exact numerical evolution of given input states; grouped evaluation
+│   │   ├── numeric/         #     Exact numerical evolution of given input states
+│   │   └── grouped_evaluation.py # Values of expressions over parameter grids (plots)
 │   ├── jacobi/              #   Jacobi elliptic functions and their polynomial algebra
 │   ├── twm_dual_stimulated.py#  Three-wave mixing with two strong inputs
 │   ├── dsolve_pm.py         #   ODE solvers for polynomial × (hyperbolic) trigonometric sources
@@ -89,7 +90,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-If you only want to use the `cas_qwm` library from Python (without the web interface), `pip install sympy==1.14.0` is sufficient for the symbolic layers; the `cas_qwm.parametric_multimode.numeric` subpackage (exact numerical evolution and grouped evaluation) also needs `numpy==2.5.5` and `scipy==1.18.1`. Import the library from the repository root (or add the repository root to `PYTHONPATH`).
+If you only want to use the `cas_qwm` library from Python (without the web interface), `pip install sympy==1.14.0` is sufficient for the symbolic layers; the `cas_qwm.parametric_multimode.numeric` subpackage (exact numerical evolution) also needs `numpy==2.5.5` and `scipy==1.18.1`, and `cas_qwm.parametric_multimode.grouped_evaluation` needs `numpy`. Import the library from the repository root (or add the repository root to `PYTHONPATH`).
 
 ### 4. (Optional) Offline setup
 

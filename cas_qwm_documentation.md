@@ -23,7 +23,7 @@ All examples on this page were run with SymPy 1.14 from the repository root.
 - [Layer 2 — `cas_qwm.pattern_perturb`](#layer-2--cas_qwmpattern_perturb)
   - [`pf`](#pf--pattern_form) · [`PF`](#pf-class) · [`PE`](#pe--perturbative-expander) · [`perturb_rec`](#perturb_rec) · [`FockState`](#fockstate)
 - [Layer 3 — `cas_qwm.parametric_multimode`](#layer-3--cas_qwmparametric_multimode)
-  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--numericgrouped_evaluation)
+  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--cas_qwmparametric_multimodegrouped_evaluation)
 - [Two strong inputs — `cas_qwm.twm_dual_stimulated`](#two-strong-inputs--cas_qwmtwm_dual_stimulated)
   - [Method](#method) · [`TWMDualSolver`](#twmdualsolver) · [`exact_fock_apply`](#exact_fock_apply) · [Accuracy](#accuracy) · [Jacobi elliptic functions](#jacobi-elliptic-functions--cas_qwmjacobi) · [`dsolve_lame`](#elliptic-polynomial-algebra--cas_qwmjacobidsolve_lame) · [`elliptic_algebra`](#elliptic-pf-coefficients--cas_qwmjacobielliptic_algebra)
 - [Exported names](#exported-names)
@@ -645,9 +645,9 @@ FockState(a_0, a_1_1, a_2_1):
   ...
 ```
 
-### Grouped evaluation — `numeric.grouped_evaluation`
+### Grouped evaluation — `cas_qwm.parametric_multimode.grouped_evaluation`
 
-Values of a SymPy expression over sequences of parameter values, in arrays ready for plotting (e.g. by matplotlib); it needs only NumPy and SymPy. The names are exported by `cas_qwm.parametric_multimode.numeric`, not by `cas_qwm`.
+Values of a SymPy expression over sequences of parameter values, in arrays ready for plotting (e.g. by matplotlib); it needs only NumPy and SymPy. The names are imported from this module (not exported by `cas_qwm`).
 
 | Function | Result |
 |---|---|
@@ -666,7 +666,7 @@ Values of a SymPy expression over sequences of parameter values, in arrays ready
 ```python
 >>> import numpy as np
 >>> from sympy import symbols, Symbol, sinh, exp, I
->>> from cas_qwm.parametric_multimode.numeric import U, V, curves, surface
+>>> from cas_qwm.parametric_multimode.grouped_evaluation import U, V, curves, surface
 >>> t, n = symbols('t n', real=True); z = Symbol('z')
 >>> c = curves(n * sinh(t)**2, np.linspace(0, 2, 5), {t: np.linspace(0, 2, 5)}, [(n, [1, 2])])
 >>> c.values.shape
@@ -837,7 +837,8 @@ Every name below can be imported directly from `cas_qwm`.
 | `op_pattern` | `BosonNum`, `BosonPat`, `NumShift`, `apply_num_shift`, `FermionPat`, `UidCommutator`, `extract_modes`, `check_num`, `in_boson_num`, `mul_pattern`, `redo_mul` |
 | `pattern_perturb` | `BSC`, `FSC`, `PF`, `pf`, `pf_add`, `PF0`, `PF1`, `PE`, `perturb_rec`, `FockState` |
 | `parametric_multimode` (`sym_sol_wrapped`) | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `pe_scope`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
-| `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use); `curves`, `surface`, `Curves`, `Surface`, `U`, `V` only from `cas_qwm.parametric_multimode.numeric` |
+| `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use) |
+| `parametric_multimode.grouped_evaluation` | `curves`, `surface`, `Curves`, `Surface`, `U`, `V` (only from this module) |
 | `jacobi` | `jacobi_sn`, `jacobi_cn`, `jacobi_dn`, `jacobi_epsilon` |
 | `twm_dual_stimulated` | `TWMDualSolver`, `exact_fock_apply` |
 

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from cas_qwm.parametric_multimode.numeric.grouped_evaluation import _pack, _unpack
+from cas_qwm.parametric_multimode.grouped_evaluation import _pack, _unpack
 
 __all__ = ['figure', 'combine', 'render', 'title_svg', 'PALETTE', 'LIMITS']
 
