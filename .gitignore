@@ -30,3 +30,6 @@ scratch/
 
 # Claude Code local settings
 .claude/
+
+# bn_simp results shared by the server processes
+cache/

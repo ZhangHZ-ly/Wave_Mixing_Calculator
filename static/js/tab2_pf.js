@@ -40,6 +40,7 @@ async function runPf(useRem) {
 
     currentPfLatex = data.latex;
     currentPfSourceInput = input;
+    currentPfResultId = data.result_id;
     output.innerHTML = '';
     renderMath(data.latex, output);
 

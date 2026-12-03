@@ -351,7 +351,7 @@ async function showPlotExprLatex() {
   const r = plotExprResult;
   const view = document.getElementById('plot-view');
   try {
-    const latex = r.savable ? await resultLatex(r, plotResultGain, plotResultExp, 'tab3_plot') : r.latex;
+    const latex = r.savable ? await resultLatex(r, plotResultGain, plotResultExp) : r.latex;
     if (r !== plotExprResult) return;  // superseded by a newer result
     plotResultLatex = latex;
     view.classList.remove('error');

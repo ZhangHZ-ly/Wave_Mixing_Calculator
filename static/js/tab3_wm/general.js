@@ -211,12 +211,12 @@ function pickResultLatex(result, useGain) {
 }
 
 // LaTeX of a result in the time or gain form, optionally with exponentials (fetched once from the
-// backend workspace holding the result)
-async function resultLatex(r, useGain, useExp, workspace) {
+// backend by the result id)
+async function resultLatex(r, useGain, useExp) {
   if (!useExp) return pickResultLatex(r, useGain);
   const key = useGain ? 'latex_g_exp' : 'latex_t_exp';
   if (!r[key]) {
-    r[key] = (await postJson('/api/wave_mixing/assert/exp', { use_gain: useGain, workspace }, 'Exponential form failed')).latex;
+    r[key] = (await postJson('/api/wave_mixing/assert/exp', { result_id: r.result_id, use_gain: useGain }, 'Exponential form failed')).latex;
   }
   return r[key];
 }

@@ -49,6 +49,7 @@ Calc/
 ├── static/                  # Front-end assets (CSS, JavaScript by tab, e.g. js/tab3_wm/; optional local KaTeX)
 ├── index.html               # Single-page web interface
 ├── main.py                  # FastAPI server
+├── serve.py                 # Multi-process server (shared deployment)
 ├── setup_offline.py         # Downloads KaTeX (and optionally pip wheels) for offline use
 └── requirements.txt         # Pinned Python dependencies
 ```
@@ -130,7 +131,15 @@ and open **<http://127.0.0.1:8000>** in your browser.
 uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-> The first calculation of a given wave-mixing preset (and each higher retained order) solves the perturbative equations symbolically and may take from several seconds to minutes. Solutions are cached in the server process, so subsequent calculations with the same preset are fast. Restarting the server clears this cache.
+> The first calculation of a given wave-mixing preset (and each higher retained order) solves the perturbative equations symbolically and may take from several seconds to minutes. Solutions are cached in the server process, so subsequent calculations with the same preset are fast. Restarting the server clears this cache. Intermediate simplifications are also kept in `cache/bn_simp.sqlite` (by `python main.py` and `serve.py`), which survives restarts and is emptied when `cas_qwm` or SymPy change.
+
+**Shared server.** To serve several users from one machine (e.g. a lab computer):
+
+```bash
+python serve.py --host 0.0.0.0 --port 8000 --workers 8
+```
+
+and open `http://<server-address>:8000` in each browser. `--workers` is the number of calculation processes, i.e. of calculations running in parallel (default: half the logical CPUs; each takes its own memory and solves its own solutions). A request goes to the browser's own worker when that is idle, otherwise to an idle one; only when all workers are busy do calculations share a worker, interleaved (a short one is not held up by a long one). The workers share the intermediate simplifications, so a calculation already made by one is fast on the others. Each browser keeps its own tables and gets its own id, so the saved expressions of different users stay apart (a saved expression not held by the worker taking a request is rebuilt from its source input). Inputs are evaluated as Python expressions, so expose the server only on a trusted network.
 
 ---
 
@@ -343,14 +352,16 @@ The web page talks to the FastAPI backend through JSON endpoints, which can also
 | `POST /api/wave_mixing/assert` | Tab 3 evaluation under input-state assertions: `coherent_drive`, `vacuum_signal`, `vacuum_other_weak`, and the coherent seeding `seed_mode` (omitted: no seeding; down-conversion `1` signal / `0` degenerate, state transfer `1` signal / `0` pump, ignored for four-wave mixing), `seed_vac_c` (coupled mode in vacuum, else coherent) and `seed_observed`, besides the fields of `/api/wave_mixing`. |
 | `POST /api/wave_mixing/check` | Pre-calculation checks of a Tab 3 request: `condition_conflicts` (referenced saved expressions created under another process or single-mode setting: `{name, reason}`), `assertion_conflicts` (asserted expressions mixed with unasserted content or another assertion configuration: `{name, kind}`, with `kind` `asserted` (and its `assertion`, `process` and `single_mode`), `seeded`, `saved` or `operator`; the frontend writes the reasons), and `insufficient_orders` (saved expressions, or four-wave-mixing evolved operators, recorded below the order their terms need: `{name, kind, order, required_order}`). |
 | `POST /api/wave_mixing/plot/params` | Parameters (`symbols`: `{key, latex, real, angle}`), LaTeX and the largest numbers of colors and line styles (`limits`) of the Plot Output expectation value: the fields of `/api/wave_mixing/assert`, with the assertions fixed to coherent drive and vacuum. |
-| `POST /api/wave_mixing/plot` | The same request with `params` (`[{key, value, label, component}]` in table order), `component` (`auto`, `re`, `im`, `abs`, `arg`), `title` and `ytitle`: the expression (`kind: expr`, `latex`, `numeric`; with `savable`, also `latex_t`, `latex_g` and the `assertion` configuration for `/api/variable/save` with workspace `tab3_plot`, else a `note`), or the plot specification `spec` and image (`svg`, or `png` for a surface). |
+| `POST /api/wave_mixing/plot` | The same request with `params` (`[{key, value, label, component}]` in table order), `component` (`auto`, `re`, `im`, `abs`, `arg`), `title` and `ytitle`: the expression (`kind: expr`, `latex`, `numeric`; with `savable`, also `result_id`, `latex_t`, `latex_g` and the `assertion` configuration, else a `note`), or the plot specification `spec` and image (`svg`, or `png` for a surface). |
 | `POST /api/plot/render` | Image of a plot specification (`spec`, with the view of a surface) as `svg` or `png`; `rasterize` for surfaces in SVG. |
 | `POST /api/plot/title` | SVG of a figure title alone (`text`, `$...$` as LaTeX; font `size` in pt), cropped to the text: the title of a subplot. |
 | `POST /api/plot/section` | 2D section of a 3D plot specification `spec`: the line from `start` to `end` (`"x, y"`), or at `angle` for polar coordinates; returns the plot specification `spec` and an SVG. |
 | `POST /api/plot/combine` | Combined 2D plot of `specs` with `title`, `legend_title`, `dual_y` and `ylabel`; with `check`, only its legend dimension, limit and whether the y-axis labels differ. |
-| `POST /api/wave_mixing/assert/exp` | Exponential form (LaTeX) of the latest result under assertions, or of the Plot Output expression (`workspace`: `tab3_assert` or `tab3_plot`); `use_gain` for the gain form. |
-| `POST /api/variable/save` | Save the latest result as a named variable (`workspace`: `tab2`, `tab3`, `tab3_assert` for the latest result under assertions, or `tab3_plot` for the Plot Output expression). Named expressions sent with a request may carry the `assertion` configuration of an asserted expression, which is applied again when it is rebuilt. |
-| `POST /api/wave_mixing/reset` | Restore the base mode orders of the wave-mixing processors; with `{"clear": true}`, also drop all custom orders (used by *Reset Defaults*). |
+| `POST /api/wave_mixing/assert/exp` | Exponential form (LaTeX) of a Tab 3 result (`result_id`); `use_gain` for the gain form. |
+| `POST /api/variable/save` | Save a Tab 2 / Tab 3 result (`result_id`) as the saved expression of definition `id`; `status` is `expired` if the result is no longer kept (it is then rebuilt from its source input when used). Named expressions sent with a request may carry the `assertion` configuration of an asserted expression, which is applied again when it is rebuilt. |
+| `POST /api/variables/clear` | Drop the saved expressions kept for the Tab 2 or Tab 3 table (`workspace`: `tab2` / `tab3`; used by *Reset Defaults*). |
+
+Calculation responses of Tab 2 and Tab 3 carry a `result_id` (the last 256 results are kept). Saved expressions are kept per client, given by the `X-Client-Id` header (requests without it share the client `local`); a request keeps only those of the client among its `named_expressions` (the others are rebuilt from their source inputs when needed), and a client idle for a day loses them. Custom orders apply only to the request that sends them.
 
 Example:
 

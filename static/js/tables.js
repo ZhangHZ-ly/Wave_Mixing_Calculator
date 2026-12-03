@@ -645,20 +645,20 @@ function renderModalFormulaWithTabs(containerEl, tabPrefix, { latexT = null, lat
   }
 }
 
-// Tab 3 results saved to the table, by the workspace of the save dialog: the latest result, its
-// displayed form and the backend workspace holding it; asserted ones keep their configuration
+// Tab 3 results saved to the table, by the workspace of the save dialog: the latest result and its
+// displayed form; asserted ones keep their configuration
 const WM_SAVE_SOURCES = {
   tab3: {
-    result: () => (currentWmLatex ? cachedWmResult : null), gain: () => wmUseGain, backend: 'tab3',
+    result: () => (currentWmLatex ? cachedWmResult : null), gain: () => wmUseGain,
     title: 'Save Answer Area Expression (Tab 3)',
     missing: 'Answer area has no evaluated wave-mixing result! Please enter an expression and compute it first.'
   },
   assert: {
-    result: () => cachedAssertResult, gain: () => assertUseGain, backend: 'tab3_assert', asserted: true,
+    result: () => cachedAssertResult, gain: () => assertUseGain, asserted: true,
     title: 'Save Asserted Expression (Tab 3)', missing: 'No asserted result to save! Please calculate under assertions first.'
   },
   plot: {
-    result: () => (plotExprResult?.savable ? plotExprResult : null), gain: () => plotResultGain, backend: 'tab3_plot',
+    result: () => (plotExprResult?.savable ? plotExprResult : null), gain: () => plotResultGain,
     asserted: true, title: 'Save Asserted Expression (Tab 3)',
     missing: 'No asserted result to save! Please calculate under assertions first.'
   }
@@ -782,9 +782,10 @@ async function saveAnswerExpression() {
   const wm = WM_SAVE_SOURCES[activeWorkspace];
   const ws = wm ? 'tab3' : activeWorkspace;
   const arr = getWorkspaceArray(ws);
-  let entry;
+  let entry, resultId;
   if (wm) {
     const r = wm.result();
+    resultId = r.result_id;
     entry = upsertNamedItem(arr, name, {
       ...(wm.asserted ? { assertion: r.assertion } : {}),
       sourceInput: r.sourceInput,
@@ -800,6 +801,7 @@ async function saveAnswerExpression() {
       notes: notes
     });
   } else {
+    resultId = currentPfResultId;
     entry = upsertNamedItem(arr, name, {
       sourceInput: currentPfSourceInput,
       refs: namedRefs(currentPfSourceInput, arr),
@@ -810,12 +812,12 @@ async function saveAnswerExpression() {
   }
   if (!entry) return;
 
-  // The backend keeps the latest evaluated object under the new definition id
+  // The backend keeps the evaluated object under the new definition id
   try {
     await fetch('/api/variable/save', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: wm ? wm.backend : ws, id: entry.id })
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ result_id: resultId, id: entry.id })
     });
   } catch (_) {}
 

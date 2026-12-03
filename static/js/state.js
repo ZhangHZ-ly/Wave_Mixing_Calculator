@@ -1,12 +1,21 @@
 // ====================================================
 // state.js - Global State & Data Models
 // ====================================================
+// Random id of this browser, sent with every request: the backend keeps its saved expressions apart
+const CLIENT_ID = localStorage.getItem('qc_client_id') || (() => {
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  localStorage.setItem('qc_client_id', id);
+  return id;
+})();
+const JSON_HEADERS = { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID };
+
 // Global State
 let currentSingleModeLatex = '';
 let currentPfLatex = '';
 let currentPfRemainderLatex = '';
 // Source input of the last successful Tab 2 calculation (saved with its result)
 let currentPfSourceInput = '';
+let currentPfResultId = '';
 let currentWmLatex = '';
 
 // Cached multi-representation results (time and parametric gain)
@@ -280,18 +289,17 @@ function saveWorkspaceToStorage(ws) {
   (WORKSPACE_TABLES[ws] || WORKSPACE_TABLES.tab2).save();
 }
 
-// Resets the perturbative orders of the backend WM processors.
-// clear = true: drop all custom orders (full reset); false: only restore the base mode orders.
-async function resetWmProcessorPE(clear) {
+// Drops the saved expressions the backend keeps for this browser's Tab 2 / Tab 3 table
+async function clearSavedVariables(ws) {
   try {
-    const res = await fetch('/api/wave_mixing/reset', {
+    const res = await fetch('/api/variables/clear', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clear: !!clear })
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ workspace: ws })
     });
-    if (!res.ok) throw new Error('Reset failed');
+    if (!res.ok) throw new Error('Clearing failed');
   } catch (e) {
-    console.error('Failed to reset WM processor PE:', e);
+    console.error('Failed to clear the saved expressions:', e);
   }
 }
 
@@ -305,13 +313,14 @@ async function resetTableDefaults(ws) {
     wmTableItems = defaults;
     saveWmTableItemsToStorage();
     renderWmTable();
-    await resetWmProcessorPE(true);
+    await clearSavedVariables('tab3');
     showToast('Tab 3 table reset to defaults.');
   } else {
     if (!confirm('Reset Tab 2 table to default symbols and operators?')) return;
     tableItems = deepClone(DEFAULT_TABLE_ITEMS);
     saveTableItemsToStorage();
     renderTable();
+    await clearSavedVariables('tab2');
     showToast('Tab 2 table reset to defaults.');
   }
 }
@@ -514,7 +523,6 @@ async function restoreBaseOperators(ws) {
 
   saveWmTableItemsToStorage();
   renderWmTable();
-  await resetWmProcessorPE(false);
   if (restoredCount > 0) {
     showToast(`Base operator solutions restored (${restoredCount} updated/recovered).`);
   } else {

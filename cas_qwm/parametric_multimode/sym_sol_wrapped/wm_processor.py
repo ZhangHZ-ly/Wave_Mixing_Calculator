@@ -1,4 +1,6 @@
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import product
 from math import comb
 from collections.abc import Sequence
@@ -33,7 +35,24 @@ from sympy.functions.elementary.hyperbolic import cosh, sinh
 from sympy.functions.elementary.trigonometric import cos, sin
 from .multimode import (MultimodeCOP, MultimodeNum, MultimodeNum2)
 
-__all__ = ['WMProcessor', 'vac_pf', 'unify_radicand']
+__all__ = ['WMProcessor', 'vac_pf', 'unify_radicand', 'pe_scope']
+
+_SCOPE = ContextVar('wm_pe_scope', default=None)
+
+
+@contextmanager
+def pe_scope(state: dict | None = None):
+    """
+    Evaluation scope: inside it, each WMProcessor uses its own PE copy (made on first use, with
+    empty caches) and function truncation order, so that the orders set inside do not outlive the
+    scope. `state` (the yielded dict of an earlier scope) resumes that scope.
+    """
+    token = _SCOPE.set({} if state is None else state)
+    try:
+        yield _SCOPE.get()
+    finally:
+        _SCOPE.reset(token)
+
 
 def _collapse_boson_num(expr, vac_names):
     if not isinstance(expr, Expr) or expr.is_number:
@@ -146,6 +165,7 @@ class WMProcessor:
     2 for four-wave mixing, so that the parametric gain χ a_0^n is of order 0 in both).
     The strong driving field is always of order -1, the two weak fields of order 0.
     """
+    _func_order = 1
 
     def __init__(self, dc=True, nlc_order=1):
         self.dc = bool(dc)
@@ -157,11 +177,43 @@ class WMProcessor:
         self.mmn2 = MultimodeNum2(*self.a[0].args[:3])
         self.base_orders = {**dict.fromkeys(self.a[0].names, S.Zero),
                             self.nd.name: S.NegativeOne, nlc: nlc_order}
-        self.pe = PE()
-        self.pe.register(MultimodeNum)
-        self.pe.register(MultimodeNum2)
-        self.pe.register(MultimodeCOP)
+        self._pe = PE()
+        self._pe.register(MultimodeNum)
+        self._pe.register(MultimodeNum2)
+        self._pe.register(MultimodeCOP)
         self._init_pe()
+
+    @property
+    def pe(self) -> PE:
+        """Perturbative expander: the copy of the current pe_scope, else the processor's own."""
+        st = _SCOPE.get()
+        if st is None:
+            return self._pe
+        if (pe := st.get(self)) is None:
+            pe = st[self] = self._pe.copy()
+        return pe
+
+    @pe.setter
+    def pe(self, pe: PE):
+        st = _SCOPE.get()
+        if st is None:
+            self._pe = pe
+        else:
+            st[self] = pe
+
+    @property
+    def func_order(self):
+        """Truncation order of functions / powers of inexact operator expressions (per pe_scope)."""
+        st = _SCOPE.get()
+        return self._func_order if st is None else st.get((self, 'func_order'), self._func_order)
+
+    @func_order.setter
+    def func_order(self, n):
+        st = _SCOPE.get()
+        if st is None:
+            self._func_order = n
+        else:
+            st[(self, 'func_order')] = n
 
     def _init_pe(self, clear=False):
         self.pe.update(self.base_orders, clear=clear)

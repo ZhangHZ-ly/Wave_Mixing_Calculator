@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import io
 import re
+import threading
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
@@ -28,6 +29,8 @@ _COMP = {'re': r'\mathrm{Re}\,#', 'im': r'\mathrm{Im}\,#', 'abs': '|#|', 'arg': 
 _COMP_TEXT = {'re': 'Re', 'im': 'Im', 'abs': 'abs', 'arg': 'arg'}
 _TAKE = {'re': np.real, 'im': np.imag, 'abs': np.abs, 'arg': np.angle}
 _EXP = r'$\langle\cdot\rangle$'
+# matplotlib (its rcParams and mathtext parser) is used by one thread at a time
+_MPL = threading.Lock()
 
 
 @lru_cache(maxsize=None)
@@ -242,7 +245,7 @@ def render(spec: Dict[str, Any], fmt: str = 'svg', rasterize: bool = False) -> s
     """SVG text, or a base64 PNG, of a plot specification (rasterize: 3D surfaces in an SVG)."""
     from matplotlib import rc_context
     from matplotlib.figure import Figure
-    with rc_context({'svg.fonttype': 'none', 'font.size': 10}):
+    with _MPL, rc_context({'svg.fonttype': 'none', 'font.size': 10}):
         fig = Figure(figsize=(6.4, 4.8), layout='constrained')
         ax = _draw3d(fig, spec, rasterize) if spec['kind'] == '3d' else _draw2d(fig, spec)
         ax.set_title(_safe(spec['title'] + (f"\n{spec['subtitle']}" if spec.get('subtitle') else '')), fontsize=9)
@@ -256,7 +259,7 @@ def title_svg(text: str, size: float = 12) -> str:
     """SVG text of a figure title alone ($...$ as LaTeX), cropped to the text."""
     from matplotlib import rc_context
     from matplotlib.figure import Figure
-    with rc_context({'svg.fonttype': 'none'}):
+    with _MPL, rc_context({'svg.fonttype': 'none'}):
         fig = Figure(figsize=(1, 0.3))
         fig.text(0.5, 0.5, _safe(text), ha='center', va='center', fontsize=size)
         buf = io.BytesIO()

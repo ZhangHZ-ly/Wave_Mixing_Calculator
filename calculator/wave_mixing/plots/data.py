@@ -21,7 +21,7 @@ from cas_qwm.wm_variables import gain, nlc, t_
 from ...common import display_latex, is_valid_variable_name
 from ..eval import assign_values, cascade_config, evaluate_context, prepare_evaluation
 from ..parsing import coherent_alpha, parse_number
-from ..results import clear_latest, record_result, saved_wrapper
+from ..results import record_result, saved_wrapper
 from .processing import _TAKE, LIMITS
 
 __all__ = ['plot_assertions', 'plot_parameters', 'plot_data', 'section_data', 'parse_values']
@@ -35,10 +35,13 @@ _SURFACES: 'OrderedDict[str, Surface]' = OrderedDict()
 
 
 def _remember(cache: OrderedDict, key: str, value):
+    cache.pop(key, None)
     cache[key] = value
-    cache.move_to_end(key)
-    if len(cache) > 8:
-        cache.popitem(last=False)
+    while len(cache) > 8:
+        try:
+            cache.popitem(last=False)
+        except KeyError:
+            break
     return value
 
 
@@ -51,17 +54,26 @@ def plot_assertions(req: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _evaluated(req: Dict[str, Any]):
-    """(context, time form, gain form) of a request under the Plot Output assertions, cached."""
+    """
+    (context, time form, gain form) of a request under the Plot Output assertions, cached with the
+    PE and function order of the evaluation (set again on reuse).
+    """
     key = json.dumps({k: v for k, v in req.items() if k != 'use_gain'}, sort_keys=True, default=str)
-    if key in _CACHE:
-        return _remember(_CACHE, key, _CACHE[key])
+    if (hit := _CACHE.get(key)) is not None:
+        *res, pe, func_order = _remember(_CACHE, key, hit)
+        p = res[0].solver.processor
+        p.pe, p.func_order = pe.copy(cache=True), func_order
+        return tuple(res)
     ctx = prepare_evaluation(req['text'], req['order'], req['symbols'], req['operators'], req['mm_operators'],
                              req['named_expressions'], process=req['process'], mismatch=req['mismatch'],
                              single_mode=req['single_mode'], degenerate=req['degenerate'])
     ops = ctx.val.expr.atoms(BosonOp, FermionOp, BosonPat, FermionPat)
     if any(isinstance(o, (FermionOp, FermionPat)) or o.name not in _BASE_MODES for o in ops):
         raise ValueError('Plot Output accepts only expressions without custom boson / fermion modes')
-    return _remember(_CACHE, key, (ctx, *evaluate_context(ctx, req['order'], plot_assertions(req))))
+    res = (ctx, *evaluate_context(ctx, req['order'], plot_assertions(req)))
+    p = ctx.solver.processor
+    _remember(_CACHE, key, (*res, p.pe, p.func_order))
+    return res
 
 
 def _expectation(req: Dict[str, Any]):
@@ -176,7 +188,6 @@ def _expression(req, ctx, expr, val_t, val_g, singles, rows) -> Dict[str, Any]:
     res = expr.xreplace(singles)
     out = {'kind': 'expr', 'numeric': None, 'savable': False, 'note': _KEPT_NOTE, 'assertion': None}
     shown = lambda note=_KEPT_NOTE: {**out, 'latex': display_latex(res, ctx.disp_subs), 'note': note}
-    clear_latest('tab3_plot')
     if not res.free_symbols:
         z = complex(res.evalf())
         return {**shown(), 'numeric': (f'{z.real:.6g}' if abs(z.imag) <= 1e-12 * max(1.0, abs(z.real))
@@ -190,7 +201,7 @@ def _expression(req, ctx, expr, val_t, val_g, singles, rows) -> Dict[str, Any]:
     except ValueError as e:
         return shown(f'The expression cannot be saved: {e}')
     labels = {str(s): display_latex(s, ctx.disp_subs) for s in singles}
-    return {**out, **record_result(ctx, vt, vg, req['order'], bool(req.get('use_gain')), 'tab3_plot'),
+    return {**out, **record_result(ctx, vt, vg, req['order'], bool(req.get('use_gain'))),
             'savable': True, 'note': '', 'assertion': {**plot_assertions(req), 'subs': texts, 'labels': labels}}
 
 

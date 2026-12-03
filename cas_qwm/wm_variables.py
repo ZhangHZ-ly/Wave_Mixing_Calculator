@@ -9,7 +9,8 @@ a_p = BosonOp('a_0')
 a_s = BosonOp('a_1')
 a_i = BosonOp('a_2')
 # Time / nonlinear coefficient / phase mismatch symbols: t, χ, Δk
-t_ = Dummy('t', real=True)
+# (a Dummy of fixed index, the same in every process)
+t_ = Dummy('t', dummy_index=1, real=True)
 nlc = Symbol('χ', real=True, nonnegative=True)
 pm = Symbol('Δk', real=True)
 # Number of mode pairs of a multimode process

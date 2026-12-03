@@ -1,5 +1,7 @@
 from __future__ import annotations
 import keyword
+from collections import OrderedDict
+from uuid import uuid4
 from typing import Any, Dict, List, Tuple
 
 import re
@@ -165,3 +167,16 @@ def safe_subs(expr, subs: Dict[Any, Any]):
 def display_latex(expr, subs: Dict[Any, Any]) -> str:
     """LaTeX of an expression shown with its display names."""
     return latex(safe_subs(expr, subs))
+
+
+# prefix of the result ids of this process (the worker index of a multi-process server, e.g. '2.')
+RESULT_TAG = ''
+
+
+def keep_result(store: OrderedDict, value, cap: int = 256) -> str:
+    """Keeps `value` under a new random id (the least recently kept dropped beyond `cap`) and returns the id."""
+    rid = RESULT_TAG + uuid4().hex
+    store[rid] = value
+    while len(store) > cap:
+        store.popitem(last=False)
+    return rid

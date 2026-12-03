@@ -22,6 +22,7 @@ from sympy.series.limits import limit
 from sympy.utilities.iterables import multiset_permutations
 from functools import lru_cache
 import inspect
+import threading
 import warnings
 
 __all__ = ['PE', 'perturb_rec', 'poly_perm']
@@ -146,16 +147,21 @@ def gperm(x, m: int|Integer):
         return 1 if isinstance(m, int) else S.One
     return gperm(x, m-1) * (x+1-m)
 
-extract_modes_cache = dict()
+class _Caches(threading.local):
+    # per thread (cleared after each expansion, so that concurrent computations do not interfere)
+    def __init__(self):
+        self.modes, self.num, self.dep, self.ind = {}, {}, {}, {}
+
+
+_caches = _Caches()
+
+
 def extract_modes_cached(x):
-    if x in extract_modes_cache:
-        return extract_modes_cache[x]
+    if x in _caches.modes:
+        return _caches.modes[x]
     result = extract_modes(x)
-    extract_modes_cache[x] = result
+    _caches.modes[x] = result
     return result
-check_num_cache = dict()
-commute_dep_cache = dict()
-commute_ind_cache = dict()
 
 def commute(a, b, _comm=None, _is_comm=None, _is_num=None, **hints):
     if a is b:
@@ -163,16 +169,16 @@ def commute(a, b, _comm=None, _is_comm=None, _is_num=None, **hints):
     if _is_comm is None:
         _is_comm = lambda x : x.is_commutative
     if _is_num is None:
-        _is_num = lambda x: check_num(x, check_num_cache)
+        _is_num = lambda x: check_num(x, _caches.num)
     if _is_comm(a) or _is_comm(b):
         return True
     if hints.get('independent', False):
-        if a in commute_ind_cache and b in commute_ind_cache[a]:
-            return commute_ind_cache[a][b]
-        elif b in commute_ind_cache and a in commute_ind_cache[b]:
-            return commute_ind_cache[b][a]
-        elif a not in commute_ind_cache:
-            commute_ind_cache[a] = dict()
+        if a in _caches.ind and b in _caches.ind[a]:
+            return _caches.ind[a][b]
+        elif b in _caches.ind and a in _caches.ind[b]:
+            return _caches.ind[b][a]
+        elif a not in _caches.ind:
+            _caches.ind[a] = dict()
         if _is_num(a) and _is_num(b):
             result = True
         elif _comm is None:
@@ -185,26 +191,26 @@ def commute(a, b, _comm=None, _is_comm=None, _is_num=None, **hints):
             result = False
         else:
             result = _comm(a, b)
-        commute_ind_cache[a][b] = result
+        _caches.ind[a][b] = result
         return result
     if _comm is None:
-        if a in commute_dep_cache and b in commute_dep_cache[a]:
-            return commute_dep_cache[a][b]
-        elif b in commute_dep_cache and a in commute_dep_cache[b]:
-            return commute_dep_cache[b][a]
-        elif a not in commute_dep_cache:
-            commute_dep_cache[a] = dict()
+        if a in _caches.dep and b in _caches.dep[a]:
+            return _caches.dep[a][b]
+        elif b in _caches.dep and a in _caches.dep[b]:
+            return _caches.dep[b][a]
+        elif a not in _caches.dep:
+            _caches.dep[a] = dict()
         ba = extract_modes_cached(a)[0]
         bb = extract_modes_cached(b)[0]
         if (len(ba) == 1 and ba == bb
-            and check_num(a, check_num_cache) and check_num(b, check_num_cache)):
+            and check_num(a, _caches.num) and check_num(b, _caches.num)):
             result = True
         elif Commutator(a, b).doit() == 0:
             result = True
         result = False
     else:
         result = _comm(a, b)
-    commute_dep_cache[a][b] = result
+    _caches.dep[a][b] = result
     return result
 
 def poly_perm(ts, _comm=None, _is_comm=None, _is_num=None,
@@ -251,7 +257,7 @@ def perturb_rec( _comm=None, _is_comm=None, _is_num=None,
         Defaults to `lambda x: x.is_commutative`.
     _is_num : callable, optional
         Predicate `_is_num(x) -> bool` testing if an element is a scalar number.
-        Defaults to `check_num(x, check_num_cache)`.
+        Defaults to `check_num(x, _caches.num)`.
     _add : callable, optional
         Addition operator function `_add(*args)`. Defaults to SymPy's `Add`.
     _mul : callable, optional
@@ -342,10 +348,10 @@ def perturb_rec( _comm=None, _is_comm=None, _is_num=None,
                     deriv_orders[curr] -= x
 
             yield from rec(0, n, [], [0] * l)
-            extract_modes_cache.clear()
-            check_num_cache.clear()
-            commute_dep_cache.clear()
-            commute_ind_cache.clear()
+            _caches.modes.clear()
+            _caches.num.clear()
+            _caches.dep.clear()
+            _caches.ind.clear()
 
         return wrapper
     return decorator
@@ -373,7 +379,7 @@ class PE:
     exclude = frozenset({Add, Mul, Pow, conjugate, Abs,
                         Integral, Sum, Derivative, Subs,
                         Commutator, AntiCommutator, UidCommutator})
-    __slots__ = ('assumptions', 'rc', 'rs', 'rp', 'algebras', '_lo_cache', '_subs_cache')
+    __slots__ = ('assumptions', 'rc', 'rs', 'rp', 'algebras', '_lo_cache', '_subs_cache', '_ex_cache')
 
     def __init__(self, assumptions=None):
         # plain dict (faster than a sympy Dict) with sympified keys and values
@@ -387,6 +393,7 @@ class PE:
         self.algebras = set()
         self._lo_cache = dict()
         self._subs_cache = dict()
+        self._ex_cache = dict()
 
     def register(self, t:type, category='s', cancel=False, id='name', fh=lambda _: 1):
         """
@@ -428,6 +435,7 @@ class PE:
         if cancel:
             self.algebras.discard(alg)
             self._lo_cache.clear()
+            self._ex_cache.clear()
         else:
             self.algebras.add(alg)
     
@@ -458,11 +466,12 @@ class PE:
         if clr:
             self._lo_cache.clear()
             self._subs_cache.clear()
+            self._ex_cache.clear()
     
     def copy(self, cache=False):
         """
         Returns a copy of the current instance.
-        If cache == True, also copies the cache of leading order.
+        If cache == True, also copies the caches of leading orders and expansions.
         """
         new = PE(self.assumptions)
         new.rc = self.rc.copy()
@@ -472,6 +481,7 @@ class PE:
         if cache:
             new._lo_cache = self._lo_cache.copy()
             new._subs_cache = self._subs_cache.copy()
+            new._ex_cache = self._ex_cache.copy()
         return new
 
     def leading_order(self, expr):
@@ -605,6 +615,13 @@ class PE:
         Yields perturbative terms up to the order of n.
         Terms with unidentified order will be ignored.
         """
+        if kwargs or self._subs_cache:
+            return self._expand_expr(expr, n, **kwargs)
+        if (terms := self._ex_cache.get((expr, n))) is None:
+            terms = self._ex_cache[(expr, n)] = tuple(self._expand_expr(expr, n))
+        return iter(terms)
+
+    def _expand_expr(self, expr, n, **kwargs):
         n = sympify(n)
         # we expect the order limit to be identified
         if not n.is_number or n.is_infinite:

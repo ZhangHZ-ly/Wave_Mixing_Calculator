@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from functools import cache
+from threading import RLock
 from sympy.core.singleton import S
 from sympy.core.numbers import I
 from sympy.core.mul import Mul
@@ -19,6 +20,8 @@ __all__ = ['twm_processors', 'fwm_processor', 'WMSolver', 'TWMSolver', 'FWMSolve
 # and no order setting has to be switched between calculations.
 twm_processors = (WMProcessor(False), WMProcessor(True))  # indexed by dc
 fwm_processor = WMProcessor(True, nlc_order=2)
+# solutions are extended to higher orders one thread at a time
+_EXTEND = RLock()
 
 
 class WMSolver(Sequence):
@@ -173,6 +176,13 @@ class TWMSolver(WMSolver):
         i = order + 1
         if len(self._sol) > i:
             return self._sol[i]
+        with _EXTEND:
+            if len(self._sol) > i:
+                return self._sol[i]
+            return self._extend(order)
+
+    def _extend(self, order: int):
+        i = order + 1
         last_sol = self._get_sol(order - 1)
         p = self.processor
         dc = self.dc

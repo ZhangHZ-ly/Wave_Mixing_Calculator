@@ -221,7 +221,7 @@ a*b*(-1 + N_(b))*(1 + N_(a))*sin(-1 + N_(b)) + a*BP(b; 2)*(1 + N_(a))*cos(1 + N_
 (Dagger(a)*Dagger(b)*sin(1 + N_(b)), -Dagger(b)*[Dagger(a),sin(1 + N_(b))] - [Dagger(a),Dagger(b)]*sin(1 + N_(b)))
 ```
 
-Related functions: `is_pattern_form(*exprs)` checks whether expressions are already in pattern form; `bn_simp(expr)` simplifies expressions of number operators.
+Related functions: `is_pattern_form(*exprs)` checks whether expressions are already in pattern form; `bn_simp(expr)` simplifies expressions of number operators. `set_simp_store(store)` adds a second-level store of `bn_simp` results after the in-process cache (an object with `get(expr)`, `None` if absent, and `put(expr, result)`, e.g. one shared between processes; `None` removes it).
 
 ### `PF` class
 
@@ -287,7 +287,7 @@ Non-integer orders (e.g. `-1/2`) are allowed. Functions are expanded as multivar
 
 | Method | Description |
 |---|---|
-| `expand_expr(expr, n)` | Generator of `(term, order)` pairs up to order `n`. |
+| `expand_expr(expr, n)` | Generator of `(term, order)` pairs up to order `n` (kept per `(expr, n)` until the orders change). |
 | `leading_order(expr)` | `(leading_term, order)`. |
 | `expand_pf(pf, n, with_order=False)` | Expansion of a `PF` object up to order `n`. |
 | `lo_pf(pf)` | Leading-order part of a `PF` and its order. |
@@ -368,7 +368,7 @@ In down-conversion (`dc=True`) the strong driving field is $a_0$; in frequency c
 | Name | Value |
 |---|---|
 | `a_p`, `a_s`, `a_i` | `BosonOp('a_0')`, `BosonOp('a_1')`, `BosonOp('a_2')` |
-| `t_` | time, `Dummy('t', real=True)` |
+| `t_` | time, `Dummy('t', dummy_index=1, real=True)` (the same in every process) |
 | `nlc` | nonlinear coupling $\chi$ (real, non-negative) |
 | `pm` | phase mismatch $\Delta k$ (real) |
 | `nm` | number of mode pairs $n_m$ |
@@ -523,11 +523,22 @@ Base processor shared by the solvers and wrappers of one process: it stores the 
 | Member | Description |
 |---|---|
 | `init_ops` | Input-operator wrappers at $t = 0$: `'a_0'`, `'a_1'`, `'a_2'` (and aliases `'a_p'`, `'a_s'`, `'a_i'`), the multimode canonical operator `'A'` and the multimode number operator `'N_t'`. |
+| `pe` | The processor's `PE`; orders set by `pe.update` persist. Inside a `pe_scope`, a copy of it for that scope. |
+| `func_order` | Truncation order of functions / non-integer powers of inexact `WMWrapper` expressions (default `1`; per `pe_scope` inside one). |
 | `expand_func_d(func, order, *ds, with_order=False)` | Perturbative expansion of `func(*ds)` with `WMWrapper` arguments (without arguments, of the constant `func()` by `PE.expand_expr`), accurate to $\min(\text{order},\ l_f + \min_j(o_j - l_j))$ with $l_f$ the leading order of `func` and $o_j, l_j$ the accuracy and leading orders of the inexact arguments. |
 | `p2s(expr, xs=(t_,), simp=None)` | Product-to-sum transformation of hyperbolic (dc) or trigonometric (fc) functions of time, grouping terms by time dependence. |
 | `d_add(*ws)` | Sum of several wrappers, accurate to the lowest order of its terms (vanishing terms included). |
 | `d_mul(d0, d1, d2, mid=None, sc=False, order=S.Infinity)` | Accumulates the products of two `{tuple: PF}` dicts (with an optional middle operator `mid`) into `d0`; with a finite `order`, pairs whose leading orders already exceed it are skipped and every product is truncated there. |
 | `bd_swap`, `bp_swap`, `bt_swap`, `tp_swap`, `tcp_swap` | Commutation of single-mode operators, `PF` objects and multimode exponent tuples. |
+
+`pe_scope(state=None)` is a context manager: inside it, every `WMProcessor` uses its own copy of `pe` (made on first use, without caches) and its own `func_order`, so that orders set inside do not outlive the block. The yielded `dict` can be passed back as `state` to resume the scope. The web backend runs each request in a new scope.
+
+```python
+>>> with pe_scope():
+...     p.pe.update({g: 1})        # only inside the block
+>>> g in p.pe.assumptions
+False
+```
 
 ```python
 >>> from sympy import sqrt
@@ -825,7 +836,7 @@ Every name below can be imported directly from `cas_qwm`.
 |---|---|
 | `op_pattern` | `BosonNum`, `BosonPat`, `NumShift`, `apply_num_shift`, `FermionPat`, `UidCommutator`, `extract_modes`, `check_num`, `in_boson_num`, `mul_pattern`, `redo_mul` |
 | `pattern_perturb` | `BSC`, `FSC`, `PF`, `pf`, `pf_add`, `PF0`, `PF1`, `PE`, `perturb_rec`, `FockState` |
-| `parametric_multimode` (`sym_sol_wrapped`) | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
+| `parametric_multimode` (`sym_sol_wrapped`) | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `pe_scope`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
 | `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use); `curves`, `surface`, `Curves`, `Surface`, `U`, `V` only from `cas_qwm.parametric_multimode.numeric` |
 | `jacobi` | `jacobi_sn`, `jacobi_cn`, `jacobi_dn`, `jacobi_epsilon` |
 | `twm_dual_stimulated` | `TWMDualSolver`, `exact_fock_apply` |

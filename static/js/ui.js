@@ -64,7 +64,7 @@ function setBadge(id, text, cls) {
 async function postJson(url, body, errorMsg) {
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: JSON_HEADERS,
     body: JSON.stringify(body)
   });
   const data = await res.json();

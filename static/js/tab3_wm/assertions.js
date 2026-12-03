@@ -223,7 +223,7 @@ async function showAssertResult() {
   const output = document.getElementById('assert-output');
   const r = cachedAssertResult;
   try {
-    const latex = await resultLatex(r, assertUseGain, assertUseExp, 'tab3_assert');
+    const latex = await resultLatex(r, assertUseGain, assertUseExp);
     if (r !== cachedAssertResult) return;  // superseded by a newer result
     currentAssertLatex = latex;
     showOutputLatex(output, latex);

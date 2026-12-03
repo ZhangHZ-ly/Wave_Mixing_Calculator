@@ -1,4 +1,5 @@
 from __future__ import annotations
+import threading
 from functools import lru_cache
 from sympy.core.singleton import S
 from sympy.core.sympify import sympify
@@ -24,7 +25,7 @@ from ..op_pattern.tools import mul_pattern, extract_modes, check_num, redo_mul
 from sortedcontainers import SortedDict
 import warnings
 
-__all__ = ['bn_simp', 'is_pattern_form', 'pf', 'PF', 'pf_add', 'PF0', 'PF1', 'BSC', 'FSC']
+__all__ = ['bn_simp', 'set_simp_store', 'is_pattern_form', 'pf', 'PF', 'pf_add', 'PF0', 'PF1', 'BSC', 'FSC']
 
 _k_cache = dict()
 def _key(a):
@@ -32,31 +33,36 @@ def _key(a):
         na = a.name
         if na is None:
             return ()
-        elif na in _k_cache:
-            return _k_cache[na]
-        else:
-            k = na.sort_key()
-            _k_cache[na] = k
-            return k
+        if (k := _k_cache.get(na)) is None:
+            k = _k_cache[na] = na.sort_key()
+        return k
     return None
 
-_rem_to_del = dict()
+class _Local(threading.local):
+    # remainders to drop from the cache of the current reordering (per thread)
+    def __init__(self):
+        self.rem_to_del = {}
+
+
+_local = _Local()
+
+
 def _rem_cache_update(cache, new):
     if cache is new:
         return
     for b in new:
         if b in cache:
-            if b in _rem_to_del:
-                for n in _rem_to_del[b]:
+            if b in _local.rem_to_del:
+                for n in _local.rem_to_del[b]:
                     cache[b].pop(n, None)
-                del _rem_to_del[b]
+                del _local.rem_to_del[b]
             cache[b].update(new[b])
         else:
             cache[b] = dict(new[b]) if isinstance(new[b], dict) else new[b]
-    for b in _rem_to_del:
-        for n in _rem_to_del[b]:
+    for b in _local.rem_to_del:
+        for n in _local.rem_to_del[b]:
             cache[b].pop(n, None)
-    _rem_to_del.clear()
+    _local.rem_to_del.clear()
 
 class BSC:
     """
@@ -146,16 +152,16 @@ class BSC:
         Calculates the remainder after reordering
         e_N\\*b into b\\*NumShift(e_N, b).
 
-        The global _rem_to_del may change,
+        The per-thread _local.rem_to_del may change,
         so please do not forget the corresponding cache management.
         """
         if e_N.is_commutative:
             return S.Zero
         if e_N in self._rem_cache.get(b, ()):
-            if b in _rem_to_del:
-                _rem_to_del[b].add(e_N)
+            if b in _local.rem_to_del:
+                _local.rem_to_del[b].add(e_N)
             else:
-                _rem_to_del[b] = {e_N}
+                _local.rem_to_del[b] = {e_N}
             return self._rem_cache[b][e_N]
         if isinstance(e_N, NumShift):
             f_rem = self._b_rem(e_N.function, b)
@@ -192,7 +198,7 @@ class BSC:
         to the right side of the sorted result
         and calculates the total remainder.
         
-        The global _rem_to_del may change,
+        The per-thread _local.rem_to_del may change,
         so please do not forget the corresponding cache management.
 
         The parameter 'reserve_unshifted' is
@@ -216,10 +222,10 @@ class BSC:
                 rn = self._b_rem(T, bb)
                 if bb in self._rem_cache:
                     self._rem_cache[bb].update({tail[0]: NumShift(rn, 1, R).doit(deep=False)})
-                    if bb in _rem_to_del:
-                        _rem_to_del[bb].discard(tail[0])
+                    if bb in _local.rem_to_del:
+                        _local.rem_to_del[bb].discard(tail[0])
                         if reserve_unshifted:
-                            _rem_to_del[bb].discard(T)
+                            _local.rem_to_del[bb].discard(T)
                 if rn is not S.Zero:
                     rrt.append(Mul(*R[:n], rn.xreplace({bb: b}), *R[n+1:]))
             if rrt:
@@ -505,11 +511,11 @@ def _mps(expr, sd=None):
     sd = sd or {}
     rel = tuple((k, v) for k, v in sd.items() if any(f.has(k) for f in nc))
     key = (nc, rel)
-    if key not in _mps_cache:
+    if (v := _mps_cache.get(key)) is None:
         if len(_mps_cache) > 65536:
             _mps_cache.clear()
-        _mps_cache[key] = _mps_nc(nc, dict(rel))
-    return Mul(*c, _mps_cache[key])
+        v = _mps_cache[key] = _mps_nc(nc, dict(rel))
+    return Mul(*c, v)
 
 
 def _mps_nc(nc, sd):
@@ -544,9 +550,9 @@ _bn_dummies = {}
 
 
 def _bn_dummy(x):
-    if x not in _bn_dummies:
-        _bn_dummies[x] = Dummy(str(x))
-    return _bn_dummies[x]
+    if (d := _bn_dummies.get(x)) is None:
+        d = _bn_dummies.setdefault(x, Dummy(str(x)))
+    return d
 
 def bn_simp(expr):
     """
@@ -558,15 +564,36 @@ def bn_simp(expr):
         return expr.apply(bn_simp) if hasattr(expr, 'apply') else expr
     return _bn_simp_expr(expr)
 
+# second-level store of bn_simp results (see set_simp_store)
+_simp_store = None
+
+
+def set_simp_store(store):
+    """
+    Sets a second-level store of bn_simp results (e.g. one shared between processes), consulted
+    after the in-process cache: an object with get(expr) (None if absent) and put(expr, result);
+    None to remove it.
+    """
+    global _simp_store
+    _simp_store = store
+    _bn_simp_expr.cache_clear()
+
+
 @lru_cache(maxsize=8192)
 def _bn_simp_expr(expr):
     """Memoized bn_simp of an Expr (PF comparisons repeatedly simplify the same tails)."""
+    store = _simp_store
+    if store is not None and (res := store.get(expr)) is not None:
+        return res
     sub_dict = {a: _bn_dummy(a) for a in sorted(
         (x for x in expr.atoms(Expr) if getattr(x, 'bn_coeffs', False)),
         key=lambda x: x.sort_key(), reverse=True
     )}
-    return bottom_up(expr, lambda x: _mps(x, sub_dict)
-                     if x.is_Mul else _ps(x))
+    res = bottom_up(expr, lambda x: _mps(x, sub_dict)
+                    if x.is_Mul else _ps(x))
+    if store is not None:
+        store.put(expr, res)
+    return res
 
 class PF:
     """
@@ -956,7 +983,7 @@ def pf_add(*pfs):
 
 def clear_cache():
     _k_cache.clear()
-    _rem_to_del.clear()
+    _local.rem_to_del.clear()
 
 PF0 = PF()  # Singleton null PatternForm
 PF1 = PF({_vpk: S.One})  # Singleton identity PatternForm

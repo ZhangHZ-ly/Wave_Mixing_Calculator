@@ -1,27 +1,27 @@
 """
-Results of Tab 3 kept by the backend: the saved expressions (by definition id) and the latest
-result of each workspace, recorded for saving to the table and its exponential form.
+Results of Tab 3 kept by the backend: the saved expressions (by definition id) and the evaluated
+results (by result id), recorded for saving to the table and their exponential form.
 """
 from __future__ import annotations
+from collections import OrderedDict
 from typing import Any, Dict, Optional
 
 from cas_qwm.parametric_multimode import WMSolver, WMWrapper
 from sympy.core.singleton import S
 from sympy.functions.elementary.exponential import exp
 
-from ..common import display_latex
+from ..common import display_latex, keep_result
 from .parsing import WMEvalContext, as_order, order_text
 from .transforms import compute_val_leading_order
 
-__all__ = ['WM_VARIABLES', 'saved_wrapper', 'save_wm_variable', 'LATEST', 'record_result', 'clear_latest',
-           'save_latest_variable', 'exp_latex']
+__all__ = ['WM_VARIABLES', 'saved_wrapper', 'save_wm_variable', 'RESULTS', 'record_result',
+           'save_result_variable', 'exp_latex']
 
 # saved Tab 3 expressions by definition id
 WM_VARIABLES: Dict[str, WMWrapper] = {}
 
-# latest results by workspace: 'tab3' (main area), 'tab3_assert' (under assertions), 'tab3_plot'
-# (Plot Output expression)
-LATEST: Dict[str, Dict[str, Any]] = {'tab3': {}, 'tab3_assert': {}, 'tab3_plot': {}}
+# evaluated results by result id (the least recently recorded dropped)
+RESULTS: 'OrderedDict[str, Dict[str, Any]]' = OrderedDict()
 
 _DEFAULT_MODES = frozenset(('a_0', 'a_1', 'a_2'))
 
@@ -41,11 +41,11 @@ def save_wm_variable(def_id: str, val: Any, solver: WMSolver, order: Any = None)
     return w
 
 
-def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order: int, use_gain: bool,
-                  workspace: str) -> Dict[str, Any]:
+def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order: int,
+                  use_gain: bool) -> Dict[str, Any]:
     """
     The rendered time / gain results, the leading order, the accuracy order and whether the
-    default modes remain, recorded as the latest result of `workspace` (for saving to the table).
+    default modes remain, recorded under the returned `result_id` (for saving to the table).
     The accuracy order follows the product rule of WMWrapper (the referenced variables entering
     with their recorded orders), so it may fall below the preset `order`.
     """
@@ -57,10 +57,11 @@ def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order:
         leading_order = compute_val_leading_order(val_t, s, ctx.proc)
     except Exception:
         leading_order = S.Zero
-    store = LATEST[workspace]
-    store.clear()
-    store.update({'val_t': val_t, 'val_g': val_g, 'solver': s, 'order': res_order, 'disp_subs': ctx.disp_subs})
+    # with the orders of the evaluation (a copy of its PE without caches), set again when saved
+    rid = keep_result(RESULTS, {'val_t': val_t, 'val_g': val_g, 'solver': s, 'order': res_order,
+                                'disp_subs': ctx.disp_subs, 'pe': s.processor.pe.copy()})
     return {
+        'result_id': rid,
         'latex': latex_g if use_gain else latex_t, 'latex_t': latex_t, 'latex_g': latex_g,
         'leading_order': order_text(leading_order), 'order': order_text(res_order), 'sol_len': len(s),
         'warnings': ctx.warnings, 'process': ctx.proc, 'single_mode': bool(ctx.single_mode),
@@ -69,26 +70,23 @@ def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order:
     }
 
 
-def clear_latest(workspace: str) -> None:
-    LATEST[workspace].clear()
-
-
-def save_latest_variable(workspace: str, def_id: str) -> Optional[WMWrapper]:
-    """Saves the latest result of a Tab 3 workspace ('tab3', 'tab3_assert' or 'tab3_plot') as a saved expression."""
-    store = LATEST[workspace]
-    if not store:
+def save_result_variable(result_id: str, def_id: str) -> Optional[WMWrapper]:
+    """Saves a recorded result as a saved expression (None if the result is no longer kept)."""
+    store = RESULTS.get(result_id)
+    if store is None:
         return None
+    store['solver'].processor.pe = store['pe'].copy()
     return save_wm_variable(def_id, store['val_t'], store['solver'], order=store['order'])
 
 
-def exp_latex(use_gain: bool = False, workspace: str = 'tab3_assert') -> str:
+def exp_latex(result_id: str, use_gain: bool = False) -> str:
     """
-    Cached LaTeX of the latest result of `workspace` ('tab3_assert' or 'tab3_plot') in exponential
-    form (the gain form is rewritten itself, i.e. after t -> g).
+    Cached LaTeX of a recorded result in exponential form (the gain form is rewritten itself,
+    i.e. after t -> g).
     """
-    store = LATEST[workspace]
-    if not store:
-        raise ValueError('No result available: please calculate first.')
+    store = RESULTS.get(result_id)
+    if store is None:
+        raise ValueError('The result is no longer kept: please calculate again.')
     key = 'val_g' if use_gain else 'val_t'
     cache = store.setdefault('exp', {})
     if key not in cache:

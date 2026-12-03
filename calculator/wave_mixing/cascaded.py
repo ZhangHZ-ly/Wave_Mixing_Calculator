@@ -49,7 +49,7 @@ from .parsing import WMEvalContext, get_evolved_sol, parse_number
 __all__ = ['tc', 'evo_cache', 'cascade_evolve', 'resolve_cascade_symbol', 'resolve_cascade_phase',
            'cascade_stage']
 
-tc = Dummy('t_c', real=True)  # further evolution time of the cascaded stage
+tc = Dummy('t_c', dummy_index=1, real=True)  # further evolution time of the cascaded stage (fixed index)
 # {(solver, solution order): {input-operator object: evolved WMWrapper at t_c}}
 evo_cache = defaultdict(dict)
 

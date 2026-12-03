@@ -1,7 +1,13 @@
+import atexit
+import os
+import re
+import threading
+import time
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -10,11 +16,11 @@ from calculator import (
     eval_single_mode,
     eval_pattern_form,
     eval_wave_mixing,
-    save_latest_pf_variable,
-    save_latest_variable,
+    save_pf_result,
+    save_result_variable,
     exp_latex,
-    TWM_SOLVERS,
-    FWM_SOLVER,
+    PF_VARIABLES,
+    WM_VARIABLES,
     condition_conflicts,
     assertion_conflicts,
     insufficient_orders,
@@ -28,12 +34,77 @@ from calculator import (
     render,
     title_svg,
 )
+from calculator import common
+from calculator.simp_store import open_store
+from cas_qwm.parametric_multimode import pe_scope
+from cas_qwm.pattern_perturb import set_simp_store
 
 app = FastAPI(title="Quantum Operator Calculator")
+
+# worker of a multi-process server (see serve.py): its index tags the result ids
+if os.environ.get('CALC_WORKER'):
+    common.RESULT_TAG = os.environ['CALC_WORKER'] + '.'
+    # the dispatcher holds the stdin pipe: exit when it is gone
+    def _orphaned():
+        while os.read(0, 4096):
+            pass
+        os._exit(0)
+    threading.Thread(target=_orphaned, daemon=True).start()
+# bn_simp results shared with the other workers (and kept across restarts)
+_store = open_store(os.environ.get('CALC_CACHE'))
+if _store is not None:
+    set_simp_store(_store)
+    atexit.register(_store.close)
 
 static_dir = Path(__file__).parent / "static"
 static_dir.mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+# idle time (s) after which the saved expressions of a client are dropped
+CLIENT_TTL = 24 * 3600
+_last_seen: Dict[str, float] = {}
+
+
+def _calc(f):
+    # computations run concurrently (interleaved by the GIL), each in its own PE scope
+    @wraps(f)
+    def run(*args, **kwargs):
+        try:
+            with pe_scope():
+                return f(*args, **kwargs)
+        finally:
+            if _store is not None:
+                _store.flush()
+    return run
+
+
+def _client(x_client_id: str = Header('local')) -> str:
+    """Id of the browser (frontend) sending the request; API calls without it share 'local'."""
+    if not re.fullmatch(r'[\w-]{1,64}', x_client_id):
+        raise HTTPException(status_code=400, detail='Invalid client id')
+    return x_client_id
+
+
+def _drop(store: Dict[str, Any], prefix: str, keep=frozenset()):
+    for k in [k for k in list(store) if k.startswith(prefix) and k not in keep]:
+        store.pop(k, None)
+
+
+def _scoped(named: List[BaseModel], client: str, store: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    Saved-expression definitions with ids in the namespace of the client; the client's kept values
+    not among them (unreachable from its table) are dropped, as are all values of idle clients.
+    """
+    now = time.monotonic()
+    for c in [c for c, t in list(_last_seen.items()) if now - t > CLIENT_TTL and c != client]:
+        _last_seen.pop(c, None)
+        _drop(WM_VARIABLES, f'{c}:')
+        _drop(PF_VARIABLES, f'{c}:')
+    _last_seen[client] = now
+    pre = f'{client}:'
+    out = [{**ne.model_dump(), 'id': pre + ne.id, 'refs': {k: pre + v for k, v in ne.refs.items()}} for ne in named]
+    _drop(store, pre, {ne['id'] for ne in out})
+    return out
 
 
 class SingleModeRequest(BaseModel):
@@ -92,8 +163,8 @@ class NamedExprDef(BaseModel):
 
 
 class SaveVarRequest(BaseModel):
-    workspace: str  # 'tab2', 'tab3', 'tab3_assert' (under assertions) or 'tab3_plot' (Plot Output expression)
-    id: str
+    result_id: str  # of a Tab 2 or Tab 3 result
+    id: str  # definition id of the saved expression
 
 
 class PatternFormRequest(BaseModel):
@@ -141,8 +212,8 @@ class AssertionRequest(WaveMixingRequest):
 
 
 class AssertExpRequest(BaseModel):
+    result_id: str
     use_gain: bool = False
-    workspace: Literal['tab3_assert', 'tab3_plot'] = 'tab3_assert'
 
 
 @app.get("/")
@@ -166,6 +237,7 @@ def chrome_devtools_probe():
 
 
 @app.post("/api/single_mode")
+@_calc
 def api_single_mode(req: SingleModeRequest):
     try:
         latex_str, is_herm, note = eval_single_mode(
@@ -181,38 +253,40 @@ def api_single_mode(req: SingleModeRequest):
 
 
 @app.post("/api/pattern_form")
-def api_pattern_form(req: PatternFormRequest):
+@_calc
+def api_pattern_form(req: PatternFormRequest, client: str = Depends(_client)):
     try:
         use_rem = req.use_rem
-        latex_str, rem_latex = eval_pattern_form(
+        latex_str, rem_latex, result_id = eval_pattern_form(
             req.text,
             [s.model_dump() for s in req.symbols],
             [op.model_dump() for op in req.operators],
-            [ne.model_dump() for ne in req.named_expressions],
+            _scoped(req.named_expressions, client, PF_VARIABLES),
             use_rem=use_rem,
             expand=req.expand,
         )
         return {
             "latex": latex_str,
             "remainder_latex": rem_latex,
+            "result_id": result_id,
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _wm_fields(req: WaveMixingRequest) -> Dict[str, Any]:
+def _wm_fields(req: WaveMixingRequest, client: str) -> Dict[str, Any]:
     return {'text': req.text, 'order': req.order, 'process': req.process, 'mismatch': req.mismatch,
             'single_mode': req.single_mode, 'degenerate': req.degenerate,
             'symbols': [s.model_dump() for s in req.symbols],
             'operators': [op.model_dump() for op in req.operators],
             'mm_operators': [mm.model_dump() for mm in req.mm_operators],
-            'named_expressions': [ne.model_dump() for ne in req.named_expressions]}
+            'named_expressions': _scoped(req.named_expressions, client, WM_VARIABLES)}
 
 
-def _wave_mixing(req: WaveMixingRequest, workspace: str, assertions: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _wave_mixing(req: WaveMixingRequest, client: str, assertions: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     try:
-        return eval_wave_mixing(**_wm_fields(req), use_gain=req.use_gain, assertions=assertions,
-                                cascade=cascade_config(req.cascade_symbol, req.cascade_phases), workspace=workspace)
+        return eval_wave_mixing(**_wm_fields(req, client), use_gain=req.use_gain, assertions=assertions,
+                                cascade=cascade_config(req.cascade_symbol, req.cascade_phases))
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -220,19 +294,22 @@ def _wave_mixing(req: WaveMixingRequest, workspace: str, assertions: Optional[Di
 
 
 @app.post("/api/wave_mixing")
-def api_wave_mixing(req: WaveMixingRequest):
-    return _wave_mixing(req, 'tab3')
+@_calc
+def api_wave_mixing(req: WaveMixingRequest, client: str = Depends(_client)):
+    return _wave_mixing(req, client)
 
 
 @app.post("/api/wave_mixing/assert")
-def api_wave_mixing_assert(req: AssertionRequest):
-    return _wave_mixing(req, 'tab3_assert', {k: getattr(req, k) for k in ASSERTION_KEYS})
+@_calc
+def api_wave_mixing_assert(req: AssertionRequest, client: str = Depends(_client)):
+    return _wave_mixing(req, client, {k: getattr(req, k) for k in ASSERTION_KEYS})
 
 
 @app.post("/api/wave_mixing/check")
-def api_wave_mixing_check(req: WaveMixingRequest):
+@_calc
+def api_wave_mixing_check(req: WaveMixingRequest, client: str = Depends(_client)):
     try:
-        f = _wm_fields(req)
+        f = _wm_fields(req, client)
         named = f['named_expressions']
         ops = [op.name for op in req.operators] + [mm.name for mm in req.mm_operators]
         return {
@@ -247,21 +324,22 @@ def api_wave_mixing_check(req: WaveMixingRequest):
 
 
 @app.post("/api/wave_mixing/assert/exp")
+@_calc
 def api_wave_mixing_assert_exp(req: AssertExpRequest):
     try:
-        return {"latex": exp_latex(req.use_gain, req.workspace)}
+        return {"latex": exp_latex(req.result_id, req.use_gain)}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/variable/save")
-def api_save_variable(req: SaveVarRequest):
+@_calc
+def api_save_variable(req: SaveVarRequest, client: str = Depends(_client)):
+    # a result no longer kept is rebuilt from its source input when next used
     try:
-        if req.workspace in ('tab3', 'tab3_assert', 'tab3_plot'):
-            save_latest_variable(req.workspace, req.id)
-        else:
-            save_latest_pf_variable(req.id)
-        return {"status": "ok"}
+        def_id = f'{client}:{req.id}'
+        saved = save_result_variable(req.result_id, def_id) or save_pf_result(req.result_id, def_id)
+        return {"status": "ok" if saved is not None else "expired"}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -310,9 +388,9 @@ class CombineRequest(BaseModel):
     check: bool = False
 
 
-def _plot_req(req: PlotRequest) -> Dict[str, Any]:
+def _plot_req(req: PlotRequest, client: str) -> Dict[str, Any]:
     keys = ('use_gain', 'seed_mode', 'seed_vac_c', 'seed_observed', 'cascade_symbol', 'cascade_phases')
-    return {**_wm_fields(req), **{k: getattr(req, k) for k in keys}}
+    return {**_wm_fields(req, client), **{k: getattr(req, k) for k in keys}}
 
 
 def _rendered(spec: Dict[str, Any], fmt: str, rasterize: bool = False) -> Dict[str, Any]:
@@ -320,17 +398,19 @@ def _rendered(spec: Dict[str, Any], fmt: str, rasterize: bool = False) -> Dict[s
 
 
 @app.post("/api/wave_mixing/plot/params")
-def api_plot_params(req: PlotRequest):
+@_calc
+def api_plot_params(req: PlotRequest, client: str = Depends(_client)):
     try:
-        return plot_parameters(_plot_req(req))
+        return plot_parameters(_plot_req(req, client))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/wave_mixing/plot")
-def api_plot(req: PlotRequest):
+@_calc
+def api_plot(req: PlotRequest, client: str = Depends(_client)):
     try:
-        data = plot_data(_plot_req(req), [p.model_dump() for p in req.params],
+        data = plot_data(_plot_req(req, client), [p.model_dump() for p in req.params],
                          {'component': req.component, 'title': req.title, 'ytitle': req.ytitle})
         if data['kind'] == 'expr':
             return data
@@ -342,6 +422,7 @@ def api_plot(req: PlotRequest):
 
 
 @app.post("/api/plot/render")
+@_calc
 def api_plot_render(req: RenderRequest):
     try:
         return _rendered(req.spec, req.format, req.rasterize)
@@ -350,6 +431,7 @@ def api_plot_render(req: RenderRequest):
 
 
 @app.post("/api/plot/title")
+@_calc
 def api_plot_title(req: TitleRequest):
     try:
         return {'image': title_svg(req.text, req.size)}
@@ -358,6 +440,7 @@ def api_plot_title(req: TitleRequest):
 
 
 @app.post("/api/plot/section")
+@_calc
 def api_plot_section(req: SectionRequest):
     try:
         data = section_data(req.spec, req.start, req.end, req.angle)
@@ -368,6 +451,7 @@ def api_plot_section(req: SectionRequest):
 
 
 @app.post("/api/plot/combine")
+@_calc
 def api_plot_combine(req: CombineRequest):
     try:
         res = combine(req.specs, req.title, req.legend_title, req.dual_y, req.ylabel, req.check)
@@ -376,24 +460,22 @@ def api_plot_combine(req: CombineRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-class ResetPERequest(BaseModel):
-    clear: bool = False  # True: drop all custom orders; False: only restore the base mode orders
+class ClearRequest(BaseModel):
+    workspace: Literal['tab2', 'tab3'] = 'tab3'
 
 
-@app.post("/api/wave_mixing/reset")
-def api_wave_mixing_reset(req: Optional[ResetPERequest] = None):
-    clear = bool(req and req.clear)
-    try:
-        for p in {s.processor for pair in TWM_SOLVERS for s in pair} | {FWM_SOLVER.processor}:
-            p._init_pe(clear=clear)
-        msg = "WM processor PE reset to defaults" if clear else "WM processor base mode orders restored"
-        return {"status": "success", "message": msg, "clear": clear}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+@app.post("/api/variables/clear")
+@_calc
+def api_clear_variables(req: ClearRequest, client: str = Depends(_client)):
+    _drop(PF_VARIABLES if req.workspace == 'tab2' else WM_VARIABLES, f'{client}:')
+    return {"status": "ok"}
 
 
 if __name__ == "__main__":
     import uvicorn
+    # inherited by the reloaded server process (the hash seed fixed for the bn_simp store)
+    os.environ.setdefault('PYTHONHASHSEED', '0')
+    os.environ.setdefault('CALC_CACHE', str(Path(__file__).parent / 'cache' / 'bn_simp.sqlite'))
     uvicorn.run(
         "main:app",
         host="127.0.0.1",

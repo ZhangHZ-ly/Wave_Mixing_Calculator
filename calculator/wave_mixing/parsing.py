@@ -581,8 +581,7 @@ def build_context(
         evolved_order, func_order = max(evolved_order, ev), max(func_order, fn)
     # truncation order of functions / powers of inexact operator expressions
     func_order = max(evolved_order, func_order)
-    p._evolved_order = evolved_order
-    p._func_order = func_order
+    p.func_order = func_order
     sol = tuple(_sm(w) for w in get_evolved_sol(s, evolved_order))
 
     init_ops = ({k: _sm(w) for k, w in p.init_ops.items()} if degenerate else p.init_ops)
@@ -845,10 +844,13 @@ def build_context(
         mm_name = validated_name(mm_def, 'multimode operator')
         local_dict[mm_name] = init_ops['A'] if mm_def.get('mm_kind', 'COP') == 'COP' else init_ops['N_t']
 
-    return WMEvalContext(
+    ctx = WMEvalContext(
         val=None, solver=s, sol=sol, evolved_order=evolved_order, disp_subs=disp_subs, local_dict=local_dict,
         proc=process, mismatch=mismatch, single_mode=single_mode, symbols=list(symbols), degenerate=degenerate,
     )
+    # the coherent amplitude of the drive is of the drive's order (as the coherent assertion sets it)
+    p.pe.update({coherent_alpha(ctx): p.base_orders[p.nd.name]})
+    return ctx
 
 
 def parse_input(text: str, ctx: WMEvalContext, scope: Optional[Dict[str, Any]] = None) -> WMWrapper:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections import OrderedDict
 from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -20,6 +21,7 @@ from .common import (
     DAGGER_ALIASES,
     ELEMENTARY_FUNCS,
     TRANSFORMS,
+    keep_result,
     safe_subs,
     order_by_refs,
     symbol_assumptions,
@@ -28,7 +30,8 @@ from .common import (
 
 
 PF_VARIABLES: Dict[str, PF] = {}
-LAST_EVAL_PF: Dict[str, Any] = {}
+# evaluated results by result id (the least recently recorded dropped)
+PF_RESULTS: 'OrderedDict[str, Dict[str, Any]]' = OrderedDict()
 
 
 def _to_pf(val: Any, use_rem: bool = False) -> PF:
@@ -52,10 +55,12 @@ def save_pf_variable(def_id: str, pf_val: Any, rem: Any = None) -> PF:
     return p
 
 
-def save_latest_pf_variable(def_id: str) -> Optional[PF]:
-    if not LAST_EVAL_PF:
+def save_pf_result(result_id: str, def_id: str) -> Optional[PF]:
+    """Saves a recorded result as a saved expression (None if the result is no longer kept)."""
+    res = PF_RESULTS.get(result_id)
+    if res is None:
         return None
-    return save_pf_variable(def_id, LAST_EVAL_PF['pf'], rem=LAST_EVAL_PF['rem'])
+    return save_pf_variable(def_id, res['pf'], rem=res['rem'])
 
 
 def eval_pattern_form(
@@ -65,12 +70,12 @@ def eval_pattern_form(
     named_expressions: List[Dict[str, Any]],
     use_rem: bool = False,
     expand: bool = False,
-) -> Tuple[str, Optional[str]]:
+) -> Tuple[str, Optional[str], str]:
     """
     Evaluates quantum expressions using PF add/mul/power arithmetic.
     If expand is True, the coefficients (functions of number operators), the non-PF part
     and the remainder are expanded with _mexpand (multiplication and power expansion only).
-    Returns: (latex_result, remainder_latex); remainder_latex is None without use_rem
+    Returns: (latex_result, remainder_latex, result_id); remainder_latex is None without use_rem
     """
     text = (text or '').strip()
     if not text:
@@ -237,10 +242,4 @@ def eval_pattern_form(
     if use_rem:
         rem_latex = latex(safe_subs(remainder_expr, disp_subs))
 
-    LAST_EVAL_PF.clear()
-    LAST_EVAL_PF.update({
-        'pf': pf_result,
-        'rem': remainder_expr,
-    })
-
-    return latex_str, rem_latex
+    return latex_str, rem_latex, keep_result(PF_RESULTS, {'pf': pf_result, 'rem': remainder_expr})

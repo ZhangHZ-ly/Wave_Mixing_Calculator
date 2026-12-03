@@ -174,10 +174,9 @@ def eval_wave_mixing(
     degenerate: bool = False,
     assertions: Optional[Dict[str, Any]] = None,
     cascade: Optional[Dict[str, Any]] = None,
-    workspace: str = 'tab3',
 ) -> Dict[str, Any]:
     """
-    Evaluates a Tab 3 input (see record_result for the result, kept as the latest one of `workspace`),
+    Evaluates a Tab 3 input (see record_result for the result, kept under its result id),
     optionally under the input-state assertions {coherent_drive, vacuum_signal, vacuum_other_weak,
     seed_mode, seed_vac_c, seed_observed} (see apply_assertions) and evolved for a further time in a
     cascaded stage {symbol, phases} (phases (phi_0, phi_1, phi_2): real numbers or symbols, '' for 0).
@@ -185,4 +184,4 @@ def eval_wave_mixing(
     ctx = prepare_evaluation(text, order, symbols, operators, mm_operators, named_expressions,
                              process=process, mismatch=mismatch, single_mode=single_mode, degenerate=degenerate)
     val_t, val_g = evaluate_context(ctx, order, {**(assertions or {}), 'cascade': cascade})
-    return record_result(ctx, val_t, val_g, order, use_gain, workspace)
+    return record_result(ctx, val_t, val_g, order, use_gain)
