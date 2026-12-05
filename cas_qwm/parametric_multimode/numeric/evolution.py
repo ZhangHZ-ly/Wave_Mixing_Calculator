@@ -2,12 +2,14 @@
 import multiprocessing as mp
 import os
 import sys
+import time
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import lru_cache
 from itertools import product
 from math import factorial, lgamma
 import numpy as np
+from scipy.interpolate import CubicSpline
 from scipy.special import gammaln
 from scipy.stats import nbinom, poisson
 from .block import Grid, grid_size, expi as _expi
@@ -17,6 +19,7 @@ from .operators import Op
 __all__ = ['Evolution', 'charlier_nodes', 'coherent']
 
 _PARALLEL_WORK = 200_000
+_PARALLEL_SECONDS = 2.0
 _pools = {}
 
 
@@ -96,12 +99,20 @@ def _rule(lam, nodes, small):
     return ('poisson' if lam <= small else 6) if nodes is None else nodes
 
 
+def _stride(lam):
+    return max(1, int(np.sqrt(lam) / 4))
+
+
 def _number_nodes(lam, nodes):
-    if nodes != 'poisson':
+    if nodes not in ('poisson', 'spline'):
         return charlier_nodes(lam, nodes)
     sd = np.sqrt(lam)
     Ms = np.arange(max(0, int(lam - 10 * sd - 10)), int(lam + 10 * sd + 10) + 1)
-    return Ms, poisson.pmf(Ms, lam)
+    k = _stride(lam) if nodes == 'spline' else 1
+    if k == 1 or len(Ms) < 8 * k:
+        return Ms, poisson.pmf(Ms, lam)
+    knots = np.append(Ms[:-1:k], Ms[-1])
+    return knots, poisson.pmf(Ms, lam) @ CubicSpline(knots, np.eye(len(knots)))(Ms)
 
 
 def _coh(x, s, lam, phase):
@@ -264,13 +275,21 @@ class Evolution:
             self._states[key], self._frames[key] = phi, fr
 
     def _evolve(self, items):
+        run = lambda d, L, v: _expi(self.grid.hamiltonian(d, L, self.nlc), v, self.times)
+        if min(self.workers, len(items)) < 2 or mp.current_process().daemon:
+            return [run(*it) for it in items]
+        head = []
+        if len(items) * self.grid.dim < _PARALLEL_WORK:
+            t = time.perf_counter()
+            head = [run(*items[0])]
+            if (time.perf_counter() - t) * (len(items) - 1) < _PARALLEL_SECONDS:
+                return head + [run(*it) for it in items[1:]]
+            items = items[1:]
         n = min(self.workers, len(items))
-        if n < 2 or len(items) * self.grid.dim < _PARALLEL_WORK or mp.current_process().daemon:
-            return [_expi(self.grid.hamiltonian(d, L, self.nlc), v, self.times) for d, L, v in items]
         spec = (self.chains, self.grid.lims, self.grid.total, self.process)
         k = -(-len(items) // (4 * n))
         chunks = [(spec, self.nlc, self.times, items[i:i + k]) for i in range(0, len(items), k)]
-        return [s for part in _pool(n).starmap(_evolve_chunk, chunks) for s in part]
+        return head + [s for part in _pool(n).starmap(_evolve_chunk, chunks) for s in part]
 
     def _state(self, fam, M, S=()):
         self._ensure([(fam, M, S)])
@@ -305,12 +324,14 @@ class Evolution:
         """'frame' if the exact grid would be large and the drive barely depleted, else 'exact'."""
         if not self._auto:
             return 'exact'
-        r, n0 = (1 if self.process == 'twm' else 2), max(N + self._n0_max, 1)
         cuts = self._guess(N)
         size = grid_size(self._m0[:-1] + cuts[:-1], min(self._m0[-1] + cuts[-1], self._cap(N)))
+        return 'frame' if size > 10_000 and self._load(N) < 0.05 else 'exact'
+
+    def _load(self, N):
+        r, n0 = (1 if self.process == 'twm' else 2), max(N + self._n0_max, 1)
         g = self.nlc * abs(self.times).max() * (np.sqrt(n0) if r == 1 else n0)
-        pairs = self._n_eff[-1] * np.sinh(min(g, 20.0)) ** 2
-        return 'frame' if size > 10_000 and pairs < 0.05 * n0 / r else 'exact'
+        return self._n_eff[-1] * np.sinh(min(g, 20.0)) ** 2 * r / n0
 
     def _to_exact(self):
         self.method, self._fitted, self._frames = 'exact', -np.inf, {}
@@ -338,7 +359,8 @@ class Evolution:
         if alpha is None:
             self._fit(N)
             return [N], [1.0], None
-        Ms, ws = _number_nodes(abs(alpha) ** 2, _rule(abs(alpha) ** 2, nodes, 100))
+        lam = abs(alpha) ** 2
+        Ms, ws = _number_nodes(lam, ('spline' if self._load(lam) > 0.1 else 6) if nodes is None and lam > 100 else _rule(lam, nodes, 100))
         self._fit(max(Ms) + 2 * self.grid.r)
         return Ms, ws, alpha
 
@@ -379,9 +401,12 @@ class Evolution:
         """
         <op>(t) with the drive in the Fock state |N> or the coherent state |alpha> (added to the
         drive numbers of the input). With alpha, the average over the drive photon number is an
-        exact Poisson sum over integer blocks (nodes='poisson') or a Gauss-Charlier quadrature
-        with `nodes` nodes over real ones, which needs block results smooth in N (large
-        |alpha|^2); default: the former for |alpha|^2 <= 100, else 6 nodes.
+        exact Poisson sum over integer blocks (nodes='poisson'), a Poisson sum of a cubic spline
+        through every ~|alpha|/4-th integer block (nodes='spline', relative error ~1e-9), or a
+        Gauss-Charlier quadrature with `nodes` nodes over real photon numbers, which fails once
+        the pairs can empty the drive. Default for |alpha|^2 > 100: 6 nodes while the undepleted
+        pair number at the latest time stays below 10% of the drive photons (of half of them for
+        FWM), else 'spline'; the exact sum below.
         """
         if self._auto_method and self.method != 'exact' and any(n == 'fn' for _, f in op.terms for n, _ in f):
             self._to_exact()

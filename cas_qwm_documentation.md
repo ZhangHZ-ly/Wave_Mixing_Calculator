@@ -23,7 +23,7 @@ All examples on this page were run with SymPy 1.14 from the repository root.
 - [Layer 2 — `cas_qwm.pattern_perturb`](#layer-2--cas_qwmpattern_perturb)
   - [`pf`](#pf--pattern_form) · [`PF`](#pf-class) · [`PE`](#pe--perturbative-expander) · [`perturb_rec`](#perturb_rec) · [`FockState`](#fockstate)
 - [Layer 3 — `cas_qwm.parametric_multimode`](#layer-3--cas_qwmparametric_multimode)
-  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--cas_qwmparametric_multimodegrouped_evaluation)
+  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--cas_qwmparametric_multimodegrouped_evaluation) · [High pump depletion](#high-pump-depletion--cas_qwmparametric_multimodehigh_depletion)
 - [Two strong inputs — `cas_qwm.twm_dual_stimulated`](#two-strong-inputs--cas_qwmtwm_dual_stimulated)
   - [Method](#method) · [`TWMDualSolver`](#twmdualsolver) · [`exact_fock_apply`](#exact_fock_apply) · [Accuracy](#accuracy) · [Jacobi elliptic functions](#jacobi-elliptic-functions--cas_qwmjacobi) · [`dsolve_lame`](#elliptic-polynomial-algebra--cas_qwmjacobidsolve_lame) · [`elliptic_algebra`](#elliptic-pf-coefficients--cas_qwmjacobielliptic_algebra)
 - [Exported names](#exported-names)
@@ -55,7 +55,7 @@ The package is organised in three layers; each layer only depends on the ones ab
 |---|---|---|
 | $1$ | `cas_qwm.op_pattern` | Single-mode operator patterns (`BosonPat`, `FermionPat`), number operators (`BosonNum`), number shifts and commutators. |
 | 2 | `cas_qwm.pattern_perturb` | Pattern-form reordering (`pf`), the `PF` algebra, perturbative expansion (`PE`). |
-| 3 | `cas_qwm.parametric_multimode` | The `sym_sol_wrapped` subpackage: multimode operators, wave-mixing processors (`WMProcessor`), solvers (`TWMSolver`, `FWMSolver`) and the `WMWrapper` algebra, re-exported by `parametric_multimode` together with the ODE helpers (`dsolve_pm1`, `dsolve_pm2`, `p2s`); the `numeric` subpackage for the exact numerical evolution of given states. |
+| 3 | `cas_qwm.parametric_multimode` | The `sym_sol_wrapped` subpackage: multimode operators, wave-mixing processors (`WMProcessor`), solvers (`TWMSolver`, `FWMSolver`) and the `WMWrapper` algebra, re-exported by `parametric_multimode` together with the ODE helpers (`dsolve_pm1`, `dsolve_pm2`, `p2s`); the `numeric` subpackage for the exact numerical evolution of given states; the experimental `high_depletion` subpackage (loaded on first use). |
 | – | `cas_qwm.jacobi`, `cas_qwm.twm_dual_stimulated` | The `jacobi` package holds all the elliptic algebra: Jacobi elliptic functions (`jacobi.py`), the elliptic-polynomial ring with its closed-form Lamé solver (`dsolve_lame.py`), and the λ-series of that ring as `PF` coefficients with their `PE` coefficient algebra (`elliptic_algebra.py`). `twm_dual_stimulated` applies it to single-mode three-wave mixing with two strong inputs (`TWMDualSolver`). |
 
 ## Printing conventions
@@ -679,6 +679,51 @@ array([-2., -1.,  0.,  1.,  2.])
 
 ---
 
+### High pump depletion — `cas_qwm.parametric_multimode.high_depletion`
+
+Experimental, not developed further: down-conversion with $\Delta k = 0$ of a drive with a given initial photon number $N_0$ (Fock or coherent) and no drive loss; the symbolic part is lossless, the numerical layer functions also take an equal loss rate $\gamma$ of all weak modes. This lossy model does not match a usual optical parametric oscillator (continuously pumped in a cavity, with losses of all modes, observed in its steady state), the application it was meant for, so the work stopped here: loss is covered up to layer $1$ and only for $n_m = 1$, and the all-order resummation of operators (rather than of $\langle N_1\rangle$) to layer $0$. Every term of a solution has the form $c\, g^j e^{k g}$ ($g = \chi t \sqrt{N_0}$) at a perturbative order $o$; it belongs to the *harmonic layer* $L = (o + 1 - k)/2$. Layer $0$ holds the terms $e^{2m g} N_0^{-m}$ of $a_0$ and $e^{(2m+1) g} N_0^{-m}$ of $a_1, a_2$, which are all of the same size when $e^{2g} \sim N_0$; layer $L$ is smaller by $N_0^{-L}$ (up to powers of $g$).
+
+| Name | Description |
+|---|---|
+| `harmonic_layers(w, order=None)` | Splits a `WMWrapper` solution of `TWMSolver(dc=True)` into `{L: {(k, j): WMWrapper}}`, the coefficients of $g^j e^{k g}$ in layer $L$, up to `order` (default: `w.order`). |
+| `harmonic_terms(expr, gc)` | `{(k, j): coefficient}` of one expression in $t$, with $g$ = `gc` $\cdot\, t$. |
+| `TWMLeadingLayer()` | Layer $0$ to all orders. `.coeffs(m)`: the coefficients $(a_0, a_1, a_2)$ of $e^{2mg}$, $e^{(2m+1)g}$, $e^{(2m+1)g}$; `.sol(mode, m_max)`: their sum up to `m_max` as a function of $t$; `.C_hat`: $\hat C$ below; `.n_series(k_max)`: the coefficients $n_k$ of $\langle N_1\rangle = \sum_k n_k\, e^{(2k+2)g} N_0^{-k}$ for one weak mode (vacuum weak fields, coherent drive). |
+| `signal_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24)` | $\langle N_1\rangle$ per mode (float) for vacuum weak fields and $n_m$ mode pairs, summed over the layers $0, \dots,$ `layers` (default: all available, $2$ without loss and $1$ with loss; with loss, layers $\geq 1$ only for $n_m = 1$); `loss` $= \varepsilon = \gamma/(\chi\sqrt{N_0})$. `drive='fock'`: the drive $\lvert n_0\rangle$; `drive='coherent'`: $\lvert\alpha\rvert^2 = n_0$, averaged over the Poisson drive photon number by a Gauss–Charlier quadrature with `nodes` nodes. |
+| `drive_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24)` | $\langle N_0\rangle = N_0 - n_m\big(\langle N_1\rangle + \varepsilon\int_0^g \langle N_1\rangle\, dg'\big)$ (exact balance) with $\langle N_1\rangle$ from `signal_number`. |
+| `difference_nrf(g, n0, n_m=1, loss=0, efficiency=1, layers=None)` | Noise reduction factor $\mathrm{Var}(N_{1j} - N_{2j}) / \langle N_{1j} + N_{2j}\rangle$ of one pair: the exact relation $\tfrac{d}{dg}\mathrm{Var} = \varepsilon\,(\langle N_{1j} + N_{2j}\rangle - 2\,\mathrm{Var})$ evaluated with `signal_number`; `efficiency`: detection efficiency $\eta$. |
+| `layer_coefficients(loss=0, n_m=1, layers=2)` | The coefficients of layers $1, \dots,$ `layers` (below) as `{'poly': {(l, p, m): κ}, 'explicit': {(l, K, p): c}}`. They are computed from the exact $1/N_0$ expansion on first use (about $10$ s for layer $1$, $1$ min for layer $2$) and cached; with loss they are interpolated in $\varepsilon$ from the grid $\varepsilon = k/40$. |
+| `set_layer_cache(path=None, workers=None)` | Directory of the cached coefficients (default `cache/high_depletion/` in the project root; `False`: memory only) and the number of processes computing them. |
+| `echo_dark_port(g, n0, n_m=1)` | Layer $0$ of the dark-port signal $\langle\sum_j N_{1j}\rangle/\delta^2$ of two stages sharing the drive with equal gains $g$ and signal phase $\pi+\delta$ between them ($\delta\ll1$, no loss). |
+| `echo_fisher(g, n0, n_m=1)` | Layer $0$ of the quantum Fisher information of $\delta$ in the same scheme, $4\,\mathrm{Var}\,\hat N_1(g)$. |
+
+In closed form, with $E = e^g$, $(\,\cdot\,, c_1, c_2)$ = `coeffs(0)`, $\hat C = \sum c_1^\dagger c_1$ and $z = E^2 \hat C / (4 N_0)$, layer $0$ is
+
+$$a_0 \to a_0\, \frac{1 - z}{1 + z},\qquad a_1 \to \frac{E\, c_1}{1 + z},\qquad a_2 \to \frac{E\, c_2}{1 + z},$$
+
+and for vacuum weak fields $\langle N_1 \rangle = \frac{E^2}{4}\, {}_2F_0\!\left(n_m + 1, 2;\, ;\, -\frac{E^2}{16 N_0}\right)$, a divergent series whose Borel sum is $4 N_0\, \theta^{-n_m}\, U(n_m + 1, n_m, 1/\theta)$, $\theta = E^2/(16 N_0)$ ($U$: Tricomi's confluent hypergeometric function).
+
+With the loss rate $\gamma$ on every weak mode, layer $0$ keeps this form with $\lambda = 1 - \varepsilon/2$, $E \to e^{\lambda g}$, $c_j$ including the amplified Langevin noise ($\langle c_j^\dagger c_j\rangle = 1/(4\lambda)$), $z = E^2\hat C/(4\lambda^2 N_0)$ and $a_0 \to a_0\,[\varepsilon/2 + \lambda(1 - z)/(1 + z)]$; then $\langle N_1\rangle = 4\lambda^2 N_0\, \theta^{-n_m} U(n_m + 1, n_m, 1/\theta)$ with $\theta = e^{2\lambda g}/(16\lambda^3 N_0)$.
+
+For the Fock drive, layer $l \geq 1$ of $\langle\sum_j N_{1j}\rangle$ is
+
+$$N_0^{1-l}\Big[\sum_{p,m} \kappa_{lpm}\, g^p\, \theta^m G^{(m)}(\theta) + \sum_{K,p} c_{lKp}\, g^p\, (16\lambda^3\theta)^K\Big],\qquad m \leq 2l,$$
+
+with $G(\theta) = 4 n_m\lambda^2\theta^{-n_m}U(n_m + 1, n_m, 1/\theta)$ (layer $0$ over $N_0$; every $\theta^m G^{(m)}$ is a combination of $U$ functions) and finitely many explicit harmonics $K$. With loss, layer $1$ also contains $\tfrac12\,\mathbb{E}_X[S(\theta X, g)]$, $X \sim \mathrm{Exp}(1)$, where $S$ is the second-order truncated-Wigner shift of $N_1 + N_2$ along the classical lossy orbit (evaluated numerically). Without loss, layer $1$ is $G + (g - 1)\,\theta G' + \tfrac14\theta^2 G'' - \tfrac12$ for $n_m = 1$; the error after layer $L$ is of order $N_0^{-L}$ photons (times powers of $\ln N_0$).
+
+```python
+>>> from cas_qwm.parametric_multimode.high_depletion import TWMLeadingLayer, signal_number
+>>> TWMLeadingLayer().n_series(2)
+[1/4, -n_m/32 - 1/32, 3*n_m**2/1024 + 9*n_m/1024 + 3/512]
+>>> signal_number(3.0, 400, layers=0)          # exact evolution: 81.37...
+80.88...
+>>> signal_number(3.0, 400, drive='coherent')
+81.37...
+>>> signal_number(4.0, 100, loss=0.5, layers=0)   # exact density matrix: 40.578
+39.69...
+>>> signal_number(4.0, 100, loss=0.5)
+40.589...
+```
+
 ## Two strong inputs — `cas_qwm.twm_dual_stimulated`
 
 Single-mode three-wave mixing $H = \hbar\chi(a_1 a_2 a_0^\dagger + a_1^\dagger a_2^\dagger a_0)$ in which **two inputs are strong** and one is weak: sum-frequency generation from a strong signal and idler (weak pump, `weak='p'`), or difference-frequency generation from a strong pump and one strong lower-frequency field (`weak='s'` or `weak='i'`). The leading order is the classical Jacobi elliptic solution; the solver computes the quantum corrections recursively, to any order. The derivation, the check of the first-order formulas of the original notes and the corrections to them are in [docs/dual_stimulated_twm.md](docs/dual_stimulated_twm.md).
@@ -837,6 +882,7 @@ Every name below can be imported directly from `cas_qwm`.
 | `op_pattern` | `BosonNum`, `BosonPat`, `NumShift`, `apply_num_shift`, `FermionPat`, `UidCommutator`, `extract_modes`, `check_num`, `in_boson_num`, `mul_pattern`, `redo_mul` |
 | `pattern_perturb` | `BSC`, `FSC`, `PF`, `pf`, `pf_add`, `PF0`, `PF1`, `PE`, `perturb_rec`, `FockState` |
 | `parametric_multimode` (`sym_sol_wrapped`) | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `pe_scope`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
+| `parametric_multimode.high_depletion` | `harmonic_layers`, `harmonic_terms`, `TWMLeadingLayer`, `signal_number`, `drive_number`, `difference_nrf`, `layer_coefficients`, `set_layer_cache`, `echo_dark_port`, `echo_fisher` (only from `cas_qwm.parametric_multimode.high_depletion`) |
 | `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use) |
 | `parametric_multimode.grouped_evaluation` | `curves`, `surface`, `Curves`, `Surface`, `U`, `V` (only from this module) |
 | `jacobi` | `jacobi_sn`, `jacobi_cn`, `jacobi_dn`, `jacobi_epsilon` |

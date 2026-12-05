@@ -11,7 +11,7 @@ __all__ = _wv_all + _dp_all + _ssw_all
 _NUMERIC = ['Chain', 'collective', 'pair', 'degenerate', 'Evolution', 'Layout', 'observable', 'initial_state',
             'to_fock']
 __all__ += _NUMERIC
-_LAZY = ('numeric',)
+_LAZY = ('numeric', 'high_depletion')
 
 
 def __getattr__(name):

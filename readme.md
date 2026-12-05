@@ -40,7 +40,8 @@ Calc/
 │   ├── parametric_multimode/#   Layer 3: multimode wave-mixing processors and solvers
 │   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers
 │   │   ├── numeric/         #     Exact numerical evolution of given input states
-│   │   └── grouped_evaluation.py # Values of expressions over parameter grids (plots)
+│   │   ├── grouped_evaluation.py # Values of expressions over parameter grids (plots)
+│   │   └── high_depletion/  #     Experimental, not continued: harmonic resummation of the TWM solutions at high pump depletion
 │   ├── jacobi/              #   Jacobi elliptic functions and their polynomial algebra
 │   ├── twm_dual_stimulated.py#  Three-wave mixing with two strong inputs
 │   ├── dsolve_pm.py         #   ODE solvers for polynomial × (hyperbolic) trigonometric sources
