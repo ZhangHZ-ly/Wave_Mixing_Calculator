@@ -47,8 +47,22 @@ Calc/
 │   ├── dsolve_pm.py         #   ODE solvers for polynomial × (hyperbolic) trigonometric sources
 │   └── wm_variables.py      #   Shared symbols: a_0, a_1, a_2, t, χ, Δk, n_m, g
 ├── calculator/              # Backend glue between the web UI and cas_qwm
-│   └── wave_mixing/         #   Tab 3: parsing, evaluation, kept results, cascaded stages, assertions, plots
-├── static/                  # Front-end assets (CSS, JavaScript by tab, e.g. js/tab3_wm/; optional local KaTeX)
+│   ├── common.py            #   Input parsing shared by the tabs (accepted syntax), result ids
+│   ├── single_mode.py       #   Tab 1
+│   ├── pf_expr.py           #   Tab 2
+│   ├── simp_store.py        #   Store of intermediate simplifications shared by the server processes
+│   └── wave_mixing/         #   Tab 3
+│       ├── parsing.py       #     Solvers, input parsing, order and condition checks
+│       ├── eval.py          #     Evaluation, saved expressions rebuilt from their inputs
+│       ├── results.py       #     Kept results, saved expressions, exponential form
+│       ├── transforms.py    #     Time / gain form, assertions (input states)
+│       ├── cascaded.py      #     Cascaded stages
+│       └── plots/           #     Plot Output: data.py (values, parameter roles, sections),
+│                            #     processing.py (figures, combined plots, styles, rendering)
+├── static/                  # Front-end assets (style.css; optional local KaTeX)
+│   └── js/                  #   main.js (start-up), state.js (state, storage), tables.js (variable tables),
+│                            #   ui.js (shared widgets), tab1_single.js, tab2_pf.js,
+│                            #   tab3_wm/ (general.js: presets, checks, calculation; assertions.js; plot.js)
 ├── index.html               # Single-page web interface
 ├── main.py                  # FastAPI server
 ├── serve.py                 # Multi-process server (shared deployment)
