@@ -8,7 +8,6 @@ import io
 import re
 import tokenize
 
-import sympy
 from dataclasses import dataclass, field
 from functools import partial
 from operator import matmul, mul
@@ -27,7 +26,6 @@ from sympy.core.symbol import Dummy, Symbol
 from sympy.core.sympify import SympifyError, sympify
 from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.integers import ceiling
-from sympy.parsing.sympy_parser import parse_expr
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
 from sympy.physics.quantum.fermion import FermionOp
@@ -36,8 +34,12 @@ from sympy.printing.latex import latex
 from ..common import (
     DAGGER_ALIASES,
     ELEMENTARY_FUNCS,
+    NUMBER_TRANSFORMS,
+    RATIONAL_TRANSFORMS,
     RESERVED_NAMES,
+    SAFE_GLOBALS,
     WM_TRANSFORMS,
+    safe_parse,
     symbol_assumptions,
     validated_name,
 )
@@ -93,7 +95,7 @@ def as_order(x):
     A perturbative order parsed as an exact SymPy number: fractions and decimals both become
     Rationals ('1/2', '0.5' and 0.5 all give 1/2), so that no float enters the order algebra.
     """
-    v = sympify(str(x), rational=True)
+    v = safe_parse(str(x), {}, RATIONAL_TRANSFORMS)
     if not v.is_Number:
         raise ValueError(f"Invalid perturbative order: {x!r}")
     return v
@@ -306,7 +308,7 @@ def analyze_expression_terms(
         def _callable(name: str) -> bool:
             if name in _INPUT_FUNCS:
                 return True
-            return name not in defined and callable(getattr(sympy, name, None))
+            return name not in defined and callable(SAFE_GLOBALS.get(name))
 
         s = re.sub(r'\b([A-Za-z_]\w*)(\s*)\(',
                    lambda m: m.group(0) if _callable(m.group(1)) else m.group(1) + '*(', s)
@@ -857,7 +859,7 @@ def parse_input(text: str, ctx: WMEvalContext, scope: Optional[Dict[str, Any]] =
     """WMWrapper of an input text in the namespace of ctx (or `scope`)."""
     scope = ctx.local_dict if scope is None else scope
     validate_input_identifiers(text, scope)
-    return WMWrapper.from_val(parse_expr(text, local_dict=scope, transformations=WM_TRANSFORMS), ctx.solver.processor)
+    return WMWrapper.from_val(safe_parse(text, scope, WM_TRANSFORMS), ctx.solver.processor)
 
 
 def _latex_key(text: str) -> str:
@@ -887,8 +889,8 @@ def coherent_alpha(ctx: WMEvalContext) -> Symbol:
 def parse_number(text: str):
     """Exact SymPy number of a text such as 0.5, pi/2, 1+2i or 3j."""
     try:
-        v = sympify(re.sub(r'(?<=[\d.])\s*([ij])\b', r'*\1', text.strip()),
-                    locals={'i': I, 'j': I, 'pi': pi, 'e': exp(1)})
+        v = safe_parse(re.sub(r'(?<=[\d.])\s*([ij])\b', r'*\1', text.strip()),
+                       {'i': I, 'j': I, 'pi': pi, 'e': exp(1)}, NUMBER_TRANSFORMS)
         z = complex(v.evalf())
     except (TypeError, ValueError, SyntaxError, AttributeError, SympifyError) as e:
         raise ValueError(f'"{text}" is not a number') from e

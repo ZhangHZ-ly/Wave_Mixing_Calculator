@@ -140,7 +140,9 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 python serve.py --host 0.0.0.0 --port 8000 --workers 8
 ```
 
-and open `http://<server-address>:8000` in each browser. `--workers` is the number of calculation processes, i.e. of calculations running in parallel (default: half the logical CPUs; each takes its own memory and solves its own solutions). A request goes to the browser's own worker when that is idle, otherwise to an idle one; only when all workers are busy do calculations share a worker, interleaved (a short one is not held up by a long one). The workers share the intermediate simplifications, so a calculation already made by one is fast on the others. Each browser keeps its own tables and gets its own id, so the saved expressions of different users stay apart (a saved expression not held by the worker taking a request is rebuilt from its source input). Inputs are evaluated as Python expressions, so expose the server only on a trusted network.
+and open `http://<server-address>:8000` in each browser. `--workers` is the number of calculation processes, i.e. of calculations running in parallel (default: half the logical CPUs; each takes its own memory and solves its own solutions). Each client address (computer) has a worker of its own, shared only when there are more addresses than workers; while it is busy, the address's requests may also take idle workers that no address owns (an address releases its worker after an hour without requests), otherwise they share its own worker, interleaved (a short one is not held up by a long one). So one user cannot occupy the workers of others. The workers share the intermediate simplifications, so a calculation already made by one is fast on the others. Each browser keeps its own tables and gets its own id, so the saved expressions of different users stay apart (a saved expression not held by the worker taking a request is rebuilt from its source input).
+
+`--max-memory MB` limits the memory a worker may commit (default 1024; 0: no limit); a calculation beyond it stops its worker, which is restarted (the request gets an error, as do other requests running on that worker at the time). `--max-body MB` limits the size of a request (default 10). There is no authentication, so expose the server only on a trusted network.
 
 ---
 
@@ -174,6 +176,8 @@ Expressions are typed as plain text and parsed by SymPy with implicit multiplica
 | `i` or `I`, `pi`, `e` | Imaginary unit, $\pi$, Euler's number. |
 
 Identifiers you define must be valid Python names (letters, digits, underscores; not starting with a digit) and must not clash with the reserved names above (`i`, `e`, `pi`, `exp`, `dag`, `N_`, `Pat`, `BP`, `FP`, `MMN`, …). Names containing digits or underscores, such as `a1` or `b_1`, are never split into several symbols.
+
+Inputs are evaluated as expressions only: names, function calls, numbers and arithmetic. Quoted text, attribute access (`x.y`) and other Python syntax are rejected, and only SymPy's mathematical functions and constants are available besides the names above. Powers of numbers with more than $10^4$ digits, and numbers beyond $10^5$ given to SymPy functions such as `factorial`, are also rejected.
 
 ### Tab 1 — Single Mode
 

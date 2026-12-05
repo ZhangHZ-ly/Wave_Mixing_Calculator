@@ -72,6 +72,10 @@ def _calc(f):
         try:
             with pe_scope():
                 return f(*args, **kwargs)
+        except HTTPException as e:
+            if isinstance(e.__context__, MemoryError):
+                e.detail = 'Out of memory: the calculation exceeds the memory allowed for one server process.'
+            raise
         finally:
             if _store is not None:
                 _store.flush()

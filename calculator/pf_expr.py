@@ -11,7 +11,6 @@ from sympy.core.singleton import S
 from sympy.core.symbol import Symbol
 from sympy.core.sympify import sympify
 from sympy.functions.elementary.exponential import exp
-from sympy.parsing.sympy_parser import parse_expr
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
 from sympy.physics.quantum.fermion import FermionOp
@@ -22,6 +21,7 @@ from .common import (
     ELEMENTARY_FUNCS,
     TRANSFORMS,
     keep_result,
+    safe_parse,
     safe_subs,
     order_by_refs,
     symbol_assumptions,
@@ -215,7 +215,7 @@ def eval_pattern_form(
                 continue
             scope = {**base_dict, **{n: _bind(built[r]) for n, r in ne.get('refs', {}).items() if r in built}}
             try:
-                p_ne = _to_pf(parse_expr(ne_str, local_dict=scope, transformations=TRANSFORMS), use_rem)
+                p_ne = _to_pf(safe_parse(ne_str, scope, TRANSFORMS), use_rem)
             except Exception as e:
                 raise ValueError(f"Failed to evaluate named expression '{ne_name or ne_str}': {e}")
             save_pf_variable(ne['id'], p_ne, rem=p_ne.rem)
@@ -224,7 +224,7 @@ def eval_pattern_form(
             local_dict[ne_name] = _bind(p_ne)
 
     try:
-        parsed_target = parse_expr(text, local_dict=local_dict, transformations=TRANSFORMS)
+        parsed_target = safe_parse(text, local_dict, TRANSFORMS)
         pf_result = _to_pf(parsed_target, use_rem)
     except Exception as e:
         raise ValueError(f"Calculation failed: {e}")

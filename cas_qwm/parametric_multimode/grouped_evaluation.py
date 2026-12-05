@@ -5,12 +5,15 @@ arrays ready for plotting (e.g. by matplotlib), with sections of surfaces and di
 """
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field
 from itertools import product
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from sympy import Dummy, Expr, Symbol, lambdify, srepr, sympify
+import sympy
+from sympy import Basic, Dummy, Expr, Float, Function, Symbol, lambdify, srepr, sympify
+from sympy.core.parameters import evaluate
 
 __all__ = ['U', 'V', 'Curves', 'Surface', 'curves', 'surface']
 
@@ -25,6 +28,48 @@ def _pack(a, digits: Optional[int] = None) -> Dict[str, Any]:
     lst = lambda v: [q(x) if np.isfinite(x) else None for x in v.ravel()]
     im = a.imag[np.isfinite(a.imag)]
     return {'re': lst(a.real), **({'im': lst(a.imag)} if np.any(im) else {}), 'shape': list(a.shape)}
+
+
+_NAMED = (Symbol, Dummy, Function, Float)  # classes taking a string (a name, a decimal)
+
+
+def _read_srepr(text: str) -> Expr:
+    """Expression from its srepr, building SymPy objects only (no other code runs; text from outside is safe)."""
+    def build(n, named=False):
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float, bool) or (
+                isinstance(n, ast.Constant) and named and isinstance(n.value, str)):
+            return n.value
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub) and isinstance(n.operand, ast.Constant):
+            return -build(n.operand)
+        if isinstance(n, (ast.Tuple, ast.List)):
+            return tuple(build(e) for e in n.elts)
+        if isinstance(n, ast.Name) and not n.id.startswith('_'):
+            o = getattr(sympy, n.id, None)
+            if isinstance(o, Basic):
+                return o
+        if isinstance(n, ast.Call) and all(k.arg for k in n.keywords):
+            f = n.func
+            if isinstance(f, ast.Name) and not f.id.startswith('_'):
+                f = getattr(sympy, f.id, None)
+                if not (isinstance(f, type) and issubclass(f, Basic)):
+                    raise ValueError
+            else:
+                f = build(f)
+                if not (isinstance(f, type) and issubclass(f, Basic)):
+                    raise ValueError
+            nm = f in _NAMED
+            return f(*(build(a, nm and i == 0) for i, a in enumerate(n.args)),
+                     **{k.arg: build(k.value) for k in n.keywords})
+        raise ValueError
+
+    try:
+        with evaluate(False):
+            res = build(ast.parse(text, mode='eval').body)
+    except (SyntaxError, ValueError, TypeError) as e:
+        raise ValueError('Invalid stored function') from e
+    if not isinstance(res, Expr):
+        raise ValueError('Invalid stored function')
+    return res
 
 
 def _unpack(d: Dict[str, Any]) -> np.ndarray:
@@ -122,7 +167,7 @@ class Surface:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> 'Surface':
-        fn = sympify(d['function']).xreplace({_SU: U, _SV: V})
+        fn = _read_srepr(d['function']).xreplace({_SU: U, _SV: V})
         return cls(_unpack(d['u']).real, _unpack(d['v']).real, fn, bool(d.get('polar')),
                    _unpack(d['values']).astype(complex) if 'values' in d else None)
 
