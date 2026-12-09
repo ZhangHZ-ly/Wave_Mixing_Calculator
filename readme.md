@@ -196,7 +196,7 @@ Inputs are evaluated as expressions only: names, function calls, numbers and ari
 
 ### Tab 1 — Single Mode
 
-Reorders a single-mode operator product $\;c_1^{e_1}\, c_2^{e_2}\, c_3^{e_3}\cdots$ where the operators alternate between annihilation and creation.
+Reorders a single-mode operator product $\;c_1^{e_1}\, c_2^{e_2}\, c_3^{e_3}\cdots$ where the operators alternate between annihilation and creation. See corresponding `cas_qwm` documentations [here](cas_qwm_documentation.md#layer-1--cas_qwmop_pattern).
 
 1. **Particle Type** — *Boson* or *Fermion*.
 2. **Operator Name** — e.g. `a`, `c`, `b_1`.
@@ -214,7 +214,7 @@ Reorders a single-mode operator product $\;c_1^{e_1}\, c_2^{e_2}\, c_3^{e_3}\cdo
 
 ### Tab 2 — Quantum Expression
 
-Brings an arbitrary expression of commutative symbols and boson / fermion operators to **pattern form**: a sum of terms, each being a product of canonical-operator powers (one per mode, on the left) and a function of number operators (on the right). The pattern form is unique, so two expressions are equal if and only if their pattern forms coincide.
+Brings an arbitrary expression of commutative symbols and boson / fermion operators to **pattern form**: a sum of terms, each being a product of canonical-operator powers (one per mode, on the left) and a function of number operators (on the right). The pattern form is unique, so two expressions are equal if and only if their pattern forms coincide. See corresponding `cas_qwm` documentations [here](cas_qwm_documentation.md#pf--pattern-form).
 
 1. Make sure every symbol and operator you use is defined in the **Defined Expressions** table below the input (by default: boson `a`, fermion `c`, real symbol `x`). Add new ones with **Add / Create ▼** → *New Commutative Symbol*, *New Boson Operator / Mode*, *New Fermion Operator / Mode*.
 2. Type the expression in **Expression Input**, e.g. `(x*a + dag(a))**2` or `Pat(a, 1, 2) + H` with a saved variable `H`.
@@ -229,7 +229,7 @@ Brings an arbitrary expression of commutative symbols and boson / fermion operat
 
 ### Tab 3 — WM Evolution
 
-Computes the time evolution $O(t)$ of operator expressions in a multimode parametric wave-mixing process, expressed in terms of the input ($t=0$) operators, as a perturbative series in the depletion of the strong driving field.
+Computes the time evolution $O(t)$ of operator expressions in a multimode parametric wave-mixing process, expressed in terms of the input ($t=0$) operators, as a perturbative series in the depletion of the strong driving field. See corresponding `cas_qwm` documentations [here](cas_qwm_documentation.md#twmsolver--fwmsolver).
 
 #### Physical model and notation
 
