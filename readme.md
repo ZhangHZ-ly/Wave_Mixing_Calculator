@@ -50,7 +50,7 @@ Calc/
 │   ├── common.py            #   Input parsing shared by the tabs (accepted syntax), result ids
 │   ├── single_mode.py       #   Tab 1
 │   ├── pf_expr.py           #   Tab 2
-│   ├── simp_store.py        #   Store of intermediate simplifications shared by the server processes
+│   ├── simp_store.py        #   Store of intermediate simplifications kept across server restarts
 │   └── wave_mixing/         #   Tab 3
 │       ├── parsing.py       #     Solvers, input parsing, order and condition checks
 │       ├── eval.py          #     Evaluation, saved expressions rebuilt from their inputs
@@ -65,7 +65,6 @@ Calc/
 │                            #   tab3_wm/ (general.js: presets, checks, calculation; assertions.js; plot.js)
 ├── index.html               # Single-page web interface
 ├── main.py                  # FastAPI server
-├── serve.py                 # Multi-process server (shared deployment)
 ├── setup_offline.py         # Downloads KaTeX (and optionally pip wheels) for offline use
 └── requirements.txt         # Pinned Python dependencies
 ```
@@ -147,17 +146,15 @@ and open **<http://127.0.0.1:8000>** in your browser.
 uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-> The first calculation of a given wave-mixing preset (and each higher retained order) solves the perturbative equations symbolically and may take from several seconds to minutes. Solutions are cached in the server process, so subsequent calculations with the same preset are fast. Restarting the server clears this cache. Intermediate simplifications are also kept in `cache/bn_simp.sqlite` (by `python main.py` and `serve.py`), which survives restarts and is emptied when `cas_qwm` or SymPy change.
+> The first calculation of a given wave-mixing preset (and each higher retained order) solves the perturbative equations symbolically and may take from several seconds to minutes. Solutions are cached in the server process, so subsequent calculations with the same preset are fast. Restarting the server clears this cache. Intermediate simplifications are also kept in `cache/bn_simp.sqlite` (by `python main.py`), which survives restarts and is emptied when `cas_qwm` or SymPy change.
 
 **Shared server.** To serve several users from one machine (e.g. a lab computer):
 
 ```bash
-python serve.py --host 0.0.0.0 --port 8000 --workers 8
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-and open `http://<server-address>:8000` in each browser. `--workers` is the number of calculation processes, i.e. of calculations running in parallel (default: half the logical CPUs; each takes its own memory and solves its own solutions). Each client address (computer) has a worker of its own, shared only when there are more addresses than workers; while it is busy, the address's requests may also take idle workers that no address owns (an address releases its worker after an hour without requests), otherwise they share its own worker, interleaved (a short one is not held up by a long one). So one user cannot occupy the workers of others. The workers share the intermediate simplifications, so a calculation already made by one is fast on the others. Each browser keeps its own tables and gets its own id, so the saved expressions of different users stay apart (a saved expression not held by the worker taking a request is rebuilt from its source input).
-
-`--max-memory MB` limits the memory a worker may commit (default 1024; 0: no limit); a calculation beyond it stops its worker, which is restarted (the request gets an error, as do other requests running on that worker at the time). `--max-body MB` limits the size of a request (default 10). There is no authentication, so expose the server only on a trusted network.
+and open `http://<server-address>:8000` in each browser. Each browser keeps its own tables and gets its own id, so the saved expressions of different users stay apart; calculations of different users run concurrently in the server process, interleaved (a short one is not held up by a long one). To keep the intermediate simplifications across restarts as `python main.py` does, set `PYTHONHASHSEED=0` and `CALC_CACHE=cache/bn_simp.sqlite` before starting it. There is no authentication, so expose the server only on a trusted network.
 
 ---
 

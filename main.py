@@ -41,7 +41,7 @@ from cas_qwm.pattern_perturb import set_simp_store
 
 app = FastAPI(title="Quantum Operator Calculator")
 
-# worker of a multi-process server (see serve.py): its index tags the result ids
+# worker of a multi-process server: its index tags the result ids
 if os.environ.get('CALC_WORKER'):
     common.RESULT_TAG = os.environ['CALC_WORKER'] + '.'
     # the dispatcher holds the stdin pipe: exit when it is gone

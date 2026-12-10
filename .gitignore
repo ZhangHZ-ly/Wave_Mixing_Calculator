@@ -33,3 +33,6 @@ scratch/
 
 # bn_simp results shared by the server processes
 cache/
+
+# local multi-process deployment (not part of the calculator)
+serve.py
