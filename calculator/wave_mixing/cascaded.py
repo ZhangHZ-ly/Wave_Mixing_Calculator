@@ -17,7 +17,7 @@ in evo_cache, per solver, solution order, relative accuracy and phases.
 """
 from __future__ import annotations
 from collections import defaultdict
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 from cas_qwm.op_pattern import BosonNum, BosonPat
 from cas_qwm.pattern_perturb import PF, PF1
@@ -43,8 +43,8 @@ from sympy.polys.polytools import Poly
 from sympy.printing.pycode import SymPyPrinter
 from sympy.utilities.lambdify import lambdify
 
-from ..common import is_valid_variable_name, symbol_assumptions
-from .parsing import WMEvalContext, get_evolved_sol, parse_number
+from ..common import is_valid_variable_name, symbol_object
+from .parsing import WMEvalContext, builtin_symbol_key, get_evolved_sol, parse_number
 
 __all__ = ['tc', 'evo_cache', 'cascade_evolve', 'resolve_cascade_symbol', 'resolve_cascade_phase',
            'cascade_stage']
@@ -421,26 +421,25 @@ def cascade_evolve(ctx: WMEvalContext, order: int, phases=(S.Zero, S.Zero, S.Zer
     return p.d_add(*(ev.wrapper(p.d_add(*ws), order) for ws in pieces.values()))
 
 
-def _user_symbol(name: str, ctx: WMEvalContext, label: str) -> Optional[Symbol]:
+def _user_symbol(name: str, ctx: WMEvalContext, label: str) -> Symbol:
     """
-    The user-defined commutative symbol `name`, or None for a new name; names of built-in
-    parameters, other preset objects and defined expressions / operators are rejected.
+    The user-defined commutative symbol `name` of the table; names of built-in parameters, other
+    preset objects and defined expressions / operators, and names not in the table are rejected.
     """
     for sym_def in ctx.symbols:
         if (sym_def.get('name') or '').strip() == name:
-            if sym_def.get('builtin_key') or name in ('nlc', 'pm'):
+            if builtin_symbol_key(sym_def):
                 raise ValueError(f"{label} '{name}' conflicts with a built-in parameter.")
-            return Symbol(name, **symbol_assumptions(sym_def))
+            return symbol_object(sym_def)
     if name in ctx.local_dict:
         raise ValueError(f"{label} '{name}' conflicts with a preset object or a defined expression / operator.")
-    return None
+    raise ValueError(f"{label} '{name}' is not defined: add it to the table as a commutative symbol.")
 
 
 def resolve_cascade_symbol(name: str, ctx: WMEvalContext) -> Expr:
     """
-    Returns the symbol substituted for t_c: the time t, a user-defined commutative
-    symbol, or a new nonnegative commutative symbol. Names of other preset objects
-    and of defined expressions / operators are rejected.
+    Returns the symbol substituted for t_c: the time t or a user-defined commutative symbol
+    (see _user_symbol).
     """
     name = (name or '').strip()
     if name == 't':
@@ -448,22 +447,21 @@ def resolve_cascade_symbol(name: str, ctx: WMEvalContext) -> Expr:
     valid, err_msg = is_valid_variable_name(name)
     if not valid:
         raise ValueError(f"Invalid cascaded evolution time: {err_msg}")
-    return _user_symbol(name, ctx, 'Cascaded evolution time') or Symbol(name, nonnegative=True)
+    return _user_symbol(name, ctx, 'Cascaded evolution time')
 
 
 def resolve_cascade_phase(text: str, ctx: WMEvalContext, k: int) -> Expr:
     """
     Returns the phase phi_k of the input operator a_k in the cascaded system: a real numeric
-    expression (e.g. 0, -1.5, pi/2), a user-defined real commutative symbol, or a new real
-    symbol (empty: 0). Names of preset objects, built-in parameters, non-real symbols and
-    defined expressions / operators are rejected.
+    expression (e.g. 0, -1.5, pi/2) or a user-defined real commutative symbol (empty: 0; see
+    _user_symbol); non-real symbols are rejected.
     """
     text = (text or '').strip()
     if not text:
         return S.Zero
     label = f'Phase phi_{k}'
     if is_valid_variable_name(text)[0] and text not in ('pi', 'E'):
-        sym = _user_symbol(text, ctx, label) or Symbol(text, real=True)
+        sym = _user_symbol(text, ctx, label)
         if not sym.is_real:
             raise ValueError(f"{label} '{text}' must be a real symbol (set it as real, "
                              f"integer, nonnegative or positive).")

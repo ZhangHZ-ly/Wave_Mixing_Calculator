@@ -17,10 +17,10 @@ from cas_qwm.op_pattern import BosonNum, BosonPat, FermionPat
 from cas_qwm.pattern_perturb.pattern_form import _vpk
 from cas_qwm.parametric_multimode import FWMSolver, MultimodeNum, TWMSolver, WMSolver, WMWrapper
 from cas_qwm.parametric_multimode.sym_sol_wrapped.wm_processor import _tdz
-from cas_qwm.wm_variables import t_, nlc, pm, nm
+from cas_qwm.wm_variables import alpha_0, alpha_2, betas, gain, t_, nlc, pm, nm
 from cas_qwm.pattern_perturb import PF, PF1
 from sympy.core.function import diff
-from sympy.core.numbers import I, pi
+from sympy.core.numbers import I
 from sympy.core.singleton import S
 from sympy.core.symbol import Dummy, Symbol
 from sympy.core.sympify import SympifyError, sympify
@@ -29,9 +29,9 @@ from sympy.functions.elementary.integers import ceiling
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
 from sympy.physics.quantum.fermion import FermionOp
-from sympy.printing.latex import latex
 
 from ..common import (
+    CONSTANTS,
     DAGGER_ALIASES,
     ELEMENTARY_FUNCS,
     NUMBER_TRANSFORMS,
@@ -39,10 +39,17 @@ from ..common import (
     RESERVED_NAMES,
     SAFE_GLOBALS,
     WM_TRANSFORMS,
+    check_displays,
+    latex_key,
     safe_parse,
     symbol_assumptions,
+    symbol_display,
+    symbol_object,
     validated_name,
 )
+
+# names of the preset objects of the Tab 3 input that are not table entries, besides the reserved names
+PRESET_NAMES = frozenset({'t', 'g', 'n_m', 'a_0', 'a_1', 'a_2', 'diff', 'Derivative'})
 
 # Cached TWMSolver instances indexed by [dc][mismatch]
 TWM_SOLVERS = (
@@ -64,6 +71,32 @@ def effective_degenerate(single_mode: bool, degenerate: bool, process: str) -> b
 
 
 _NLC_NAMES = ('nlc', 'chi', r'\chi', 'χ')
+# coherent amplitudes of the assertions (built-in table symbols of Tab 3): alpha_j of the drive,
+# beta_j of a seeded weak mode j
+AMPLITUDES = {'alpha_0': alpha_0, 'alpha_2': alpha_2, **{b.name: b for b in betas}}
+# LaTeX keys of the preset symbols of Tab 3 -> their names
+_PRESET_DISPLAYS = (('t', t_, 't'), ('g', gain, 'g'), ('n_m', nm, 'n_m'), ('nlc', nlc, 'χ'), ('pm', pm, 'Δk'))
+PRESET_LATEX = {latex_key(d): n for n, _, d in _PRESET_DISPLAYS} | {latex_key(k): k for k in AMPLITUDES}
+
+
+def builtin_symbol_key(sym_def: Dict[str, Any]) -> Optional[str]:
+    """'nlc', 'pm' or the amplitude name of a built-in Tab 3 table symbol (by its key or name), else None."""
+    key = sym_def.get('builtin_key') or (sym_def.get('name') or '').strip()
+    return key if key in ('nlc', 'pm', *AMPLITUDES) else None
+
+
+def table_symbol(sym_def: Dict[str, Any]) -> Symbol:
+    """Symbol object of a Tab 3 table symbol: χ / Δk, an amplitude (with its assumptions) or a custom symbol."""
+    key = builtin_symbol_key(sym_def)
+    if key in ('nlc', 'pm'):
+        return nlc if key == 'nlc' else pm
+    if key:
+        return Symbol(key, **symbol_assumptions(sym_def))
+    return symbol_object(sym_def)
+
+
+def _drive_alpha(process: str) -> str:
+    return 'alpha_2' if process == 'twm_fc' else 'alpha_0'
 # functions of the Tab 3 input (other names before '(' multiply, except SymPy functions)
 _INPUT_FUNCS = frozenset((*ELEMENTARY_FUNCS, *DAGGER_ALIASES, 'N_', 'BosonNum', 'Pat', 'pattern',
                           'BP', 'BosonPat', 'FP', 'FermionPat', 'MMN', 'MMN2', 'diff', 'Derivative'))
@@ -95,8 +128,11 @@ def as_order(x):
     A perturbative order parsed as an exact SymPy number: fractions and decimals both become
     Rationals ('1/2', '0.5' and 0.5 all give 1/2), so that no float enters the order algebra.
     """
-    v = safe_parse(str(x), {}, RATIONAL_TRANSFORMS)
-    if not v.is_Number:
+    try:
+        v = safe_parse(str(x), {}, RATIONAL_TRANSFORMS)
+    except ValueError:
+        v = None
+    if v is None or not v.is_Number:
         raise ValueError(f"Invalid perturbative order: {x!r}")
     return v
 
@@ -155,14 +191,18 @@ def analyze_expression_terms(
         if (ne.get('name') or '').strip()
     }
 
-    # orders are kept exact (SymPy numbers) throughout the analysis
-    sym_orders: Dict[str, Any] = {}
+    # orders are kept exact (SymPy numbers) throughout the analysis; the amplitudes have fixed orders
+    amp_lo = lambda key: strong_lo if key == _drive_alpha(process) else S.Zero
+    sym_orders: Dict[str, Any] = {k: amp_lo(k) for k in AMPLITUDES}
     if symbols:
         for s_def in symbols:
             name = (s_def.get('name') or '').strip()
+            key = builtin_symbol_key(s_def)
             if name:
-                if name in _NLC_NAMES or s_def.get('builtin_key') == 'nlc':
+                if name in _NLC_NAMES or key == 'nlc':
                     sym_orders[name] = nlc_lo
+                elif key in AMPLITUDES:
+                    sym_orders[name] = amp_lo(key)
                 else:
                     try:
                         sym_orders[name] = as_order(s_def.get('order') or 0)
@@ -542,6 +582,8 @@ class WMEvalContext:
     single_mode: bool
     symbols: List[Dict[str, Any]] = field(default_factory=list)
     degenerate: bool = False
+    # symbol definitions by id, also the hidden ones (bound only in the saved expressions referencing them)
+    symbol_defs: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # warnings for the user (e.g. saved expressions rebuilt below their order)
     warnings: List[str] = field(default_factory=list)
 
@@ -606,7 +648,9 @@ def build_context(
         if not name or item_def.get('order') is None or item_def.get('builtin_key'):
             continue
         if item_def in symbols:
-            obj = Symbol(name, **symbol_assumptions(item_def))
+            if builtin_symbol_key(item_def):
+                continue
+            obj = symbol_object(item_def)
         elif _is_custom_op(item_def) and item_def.get('kind', 'boson') == 'boson':
             obj = BosonOp(name)
         else:
@@ -772,10 +816,7 @@ def build_context(
     pm_internal = s.pm if process == 'fwm' else (pm if mismatch else S.Zero)
 
     local_dict: Dict[str, Any] = {
-        'i': wrap(I),
-        'I': wrap(I),
-        'pi': wrap(pi),
-        'e': wrap(exp(1)),
+        **{k: wrap(v) for k, v in CONSTANTS.items()},
         **{k: _wrap_fn(fn) for k, fn in ELEMENTARY_FUNCS.items()},
         **dict.fromkeys(DAGGER_ALIASES, lambda item: wrap(item).adjoint()),
         **dict.fromkeys(('N_', 'BosonNum'), _make_boson_num),
@@ -789,6 +830,7 @@ def build_context(
         **dict.fromkeys(('diff', 'Derivative'), _diff_fn),
         'nlc': wrap(nlc),
         'pm': wrap(pm_internal),
+        **{k: wrap(v) for k, v in AMPLITUDES.items()},
         'n_m': wrap(S.Half if degenerate else (S.One if single_mode else nm)),
         **{k: init_ops[k] for k in ('a_0', 'a_1', 'a_2', 'A', 'N_t')},
         'a_p': sol[0],
@@ -798,27 +840,20 @@ def build_context(
 
     disp_subs: Dict[Any, Any] = {}
 
+    # the names of one symbol object are bound to it; hidden symbols (left the table but referenced
+    # by saved expressions) are bound only in those (see eval._bind_saved)
     for sym_def in symbols:
         s_name = validated_name(sym_def, 'symbol')
-        d_name = (sym_def.get('display_name') or '').strip()
-        builtin_key = sym_def.get('builtin_key')
-
-        if s_name == 'nlc' or builtin_key == 'nlc':
-            local_dict[s_name] = wrap(nlc)
-            if d_name and d_name not in ('nlc', r'\chi', 'χ'):
-                disp_subs[nlc] = Symbol(d_name)
-        elif s_name == 'pm' or builtin_key == 'pm':
-            if not mismatch:
-                local_dict[s_name] = wrap(pm_internal)
-            else:
-                local_dict[s_name] = wrap(pm)
-                if d_name and d_name not in ('pm', 'Δk', r'\Delta k'):
-                    disp_subs[pm] = Symbol(d_name)
-        else:
-            sym_obj = Symbol(s_name, **symbol_assumptions(sym_def))
-            local_dict[s_name] = wrap(sym_obj)
-            if d_name and d_name != s_name:
-                disp_subs[sym_obj] = Symbol(d_name)
+        obj = table_symbol(sym_def)
+        if not sym_def.get('hidden'):
+            local_dict[s_name] = wrap(pm_internal if obj == pm else obj)
+        d_name = symbol_display(sym_def)
+        if latex_key(d_name) != latex_key(str(obj)):
+            disp_subs[obj] = Symbol(d_name)
+    amps = {builtin_symbol_key(d) for d in symbols}
+    check_displays([(table_symbol(d), symbol_display(d), d['name']) for d in symbols]
+                   + [(o, d, n) for n, o, d in _PRESET_DISPLAYS]
+                   + [(a, k, k) for k, a in AMPLITUDES.items() if k not in amps])
 
     for op_def in operators:
         op_name = validated_name(op_def, 'operator')
@@ -848,7 +883,8 @@ def build_context(
 
     ctx = WMEvalContext(
         val=None, solver=s, sol=sol, evolved_order=evolved_order, disp_subs=disp_subs, local_dict=local_dict,
-        proc=process, mismatch=mismatch, single_mode=single_mode, symbols=list(symbols), degenerate=degenerate,
+        proc=process, mismatch=mismatch, single_mode=single_mode, degenerate=degenerate,
+        symbols=[d for d in symbols if not d.get('hidden')], symbol_defs={d['id']: d for d in symbols if d.get('id')},
     )
     # the coherent amplitude of the drive is of the drive's order (as the coherent assertion sets it)
     p.pe.update({coherent_alpha(ctx): p.base_orders[p.nd.name]})
@@ -862,35 +898,31 @@ def parse_input(text: str, ctx: WMEvalContext, scope: Optional[Dict[str, Any]] =
     return WMWrapper.from_val(safe_parse(text, scope, WM_TRANSFORMS), ctx.solver.processor)
 
 
-def _latex_key(text: str) -> str:
-    """Normalized LaTeX rendering of a symbol's display text (alpha_0, \\alpha_{0}, α_0, ...)."""
-    return ''.join(latex(Symbol(text.replace('α', r'\alpha '))).split())
+def _amplitude(ctx: WMEvalContext, key: str) -> Symbol:
+    for sym_def in ctx.symbols:
+        if builtin_symbol_key(sym_def) == key:
+            return table_symbol(sym_def)
+    return AMPLITUDES[key]
 
 
 def coherent_alpha(ctx: WMEvalContext) -> Symbol:
     """
-    Coherent amplitude symbol of the strong driving field (alpha_0 for dc, alpha_2 for fc).
-    A user-defined commutative symbol displayed as that amplitude (its display text, or its
-    name without one, renders as \\alpha_0 / \\alpha_2), whatever its name, is used as is
-    (with its assumptions), so that it merges with the amplitude of the assertion.
+    Coherent amplitude symbol of the strong driving field (alpha_0 for dc, alpha_2 for fc): that of
+    the built-in table symbol (with its assumptions), else the plain symbol.
     """
-    name = 'alpha_0' if ctx.is_dc else 'alpha_2'
-    target = _latex_key(name)
-    for sym_def in ctx.symbols:
-        s_name = (sym_def.get('name') or '').strip()
-        if not s_name or sym_def.get('builtin_key'):
-            continue
-        shown = (sym_def.get('display_name') or '').strip() or s_name
-        if _latex_key(shown) == target:
-            return Symbol(s_name, **symbol_assumptions(sym_def))
-    return Symbol(name)
+    return _amplitude(ctx, _drive_alpha(ctx.proc))
+
+
+def seed_amplitudes(ctx: WMEvalContext) -> Tuple[Symbol, Symbol, Symbol]:
+    """Coherent amplitudes (beta_0, beta_1, beta_2) of seeded weak modes, as coherent_alpha."""
+    return tuple(_amplitude(ctx, b.name) for b in betas)
 
 
 def parse_number(text: str):
     """Exact SymPy number of a text such as 0.5, pi/2, 1+2i or 3j."""
     try:
         v = safe_parse(re.sub(r'(?<=[\d.])\s*([ij])\b', r'*\1', text.strip()),
-                       {'i': I, 'j': I, 'pi': pi, 'e': exp(1)}, NUMBER_TRANSFORMS)
+                       {**CONSTANTS, 'j': I}, NUMBER_TRANSFORMS)
         z = complex(v.evalf())
     except (TypeError, ValueError, SyntaxError, AttributeError, SympifyError) as e:
         raise ValueError(f'"{text}" is not a number') from e

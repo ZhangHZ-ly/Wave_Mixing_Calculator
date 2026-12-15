@@ -8,17 +8,21 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
-from sympy import Dummy, I, Symbol, exp, sympify
+from sympy.core.numbers import I
+from sympy.core.symbol import Dummy, Symbol
+from sympy.core.sympify import sympify
+from sympy.functions.elementary.exponential import exp
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.fermion import FermionOp
 
 from cas_qwm.op_pattern import BosonPat, FermionPat
 from cas_qwm.parametric_multimode.grouped_evaluation import U, V, Surface, _pack, curves, surface
 from cas_qwm.wm_variables import gain, nlc, t_
-from ...common import display_latex, is_valid_variable_name
+from ...common import display_latex, read_srepr
+from ..cascaded import resolve_cascade_phase, resolve_cascade_symbol
 from ..eval import assign_values, cascade_config, evaluate_context, prepare_evaluation
 from ..parsing import coherent_alpha, parse_number
 from ..results import record_result, saved_wrapper
@@ -82,14 +86,20 @@ def _expectation(req: Dict[str, Any]):
     expr = (val_g if req.get('use_gain') else val_t).expr
     if not expr.is_commutative or expr.atoms(BosonOp, FermionOp, BosonPat, FermionPat):
         raise ValueError('The expectation value still contains operators')
-    cascade = plot_assertions(req)['cascade'] or {}
-    phases = {ph.strip() for ph in cascade.get('phases', []) if is_valid_variable_name(ph.strip())[0]}
-    angles = frozenset(s for s in expr.free_symbols if isinstance(s, Symbol) and s.name in phases)
-    return expr, angles, ctx, val_t, val_g
+    return expr, _cascade_symbols(req, ctx)[1], ctx, val_t, val_g
 
 
-def _ordered(expr, disp_subs, cascade=None) -> list:
-    first = lambda s: s in (t_, gain) or (cascade and s.name == cascade)
+def _cascade_symbols(req: Dict[str, Any], ctx) -> Tuple[Any, frozenset]:
+    """(time symbol, symbols of the phases) of the cascaded stage of a request ((None, {}) without one)."""
+    cascade = plot_assertions(req)['cascade']
+    if not cascade:
+        return None, frozenset()
+    phases = (resolve_cascade_phase(ph, ctx, k) for k, ph in enumerate(cascade.get('phases') or []))
+    return resolve_cascade_symbol(cascade['symbol'], ctx), frozenset(ph for ph in phases if isinstance(ph, Symbol))
+
+
+def _ordered(expr, disp_subs, t_cascade=None) -> list:
+    first = lambda s: s in (t_, gain, t_cascade)
     return sorted(expr.free_symbols, key=lambda s: (not first(s), display_latex(s, disp_subs)))
 
 
@@ -100,7 +110,7 @@ def plot_parameters(req: Dict[str, Any]) -> Dict[str, Any]:
     """
     expr, angles, ctx = _expectation(req)[:3]
     disp = ctx.disp_subs
-    syms = _ordered(expr, disp, req.get('cascade_symbol'))
+    syms = _ordered(expr, disp, _cascade_symbols(req, ctx)[0])
     return {'symbols': [{'key': str(s), 'latex': display_latex(s, disp), 'real': bool(s.is_real), 'angle': s in angles}
                         for s in syms],
             'latex': display_latex(expr, disp), 'limits': LIMITS}
@@ -322,7 +332,8 @@ def section_data(spec: Dict[str, Any], start: str = '', end: str = '', angle: st
     the line from `start` to `end` ("x, y" in the coordinates of a surface in Cartesian
     coordinates), or the line at `angle` of a polar one (negative radii at angle + pi).
     """
-    srf = _SURFACES.get(_surface_key(spec['surface'])) or Surface.from_dict(spec['surface'])
+    srf = _SURFACES.get(_surface_key(spec['surface'])) or Surface.from_dict(
+        spec['surface'], read_srepr(spec['surface']['function']))
     cu, cv = spec['coords']
     if srf.polar:
         try:

@@ -112,6 +112,7 @@ async function loadPlotParams() {
   if (!box) return;
   box.classList.remove('error');
   try {
+    await ensureCascadeSymbol(plotSource()?.ctx.cascade);
     const req = plotRequest();
     box.innerHTML = '<span class="form-tip">Evaluating the expectation value...</span>';
     const data = await postJson('/api/wave_mixing/plot/params', req, 'Parameter evaluation failed');

@@ -23,7 +23,7 @@ function onWmPresetChange() {
   // the degeneracy select of single-mode processing only exists for down-conversion
   const degSelect = document.getElementById('wm-sm-degeneracy');
   if (degSelect) degSelect.hidden = getWmProcess() !== 'twm_dc';
-  renderWmTable();
+  renderWorkspaceTable('tab3');
   if (activeEditItem && activeWorkspace === 'tab3') {
     const isOpen = id => document.getElementById(id)?.classList.contains('active');
     const symBody = document.getElementById('sym-details-body');
@@ -61,13 +61,6 @@ function updateWmModeTag() {
 // ----------------------------------------------------
 // Cascaded system: evolve the result for a further time
 // ----------------------------------------------------
-// Preset objects of the Tab 3 expression input (besides RESERVED_NAMES); only the time 't'
-// may be reused as the further evolution time
-const WM_PRESET_NAMES = new Set([
-  't', 'g', 'nlc', 'pm', 'n_m', 'diff', 'Derivative',
-  'a_0', 'a_1', 'a_2', 'a_p', 'a_s', 'a_i', 'A', 'N_t'
-]);
-
 // Trimmed cascade time if the cascaded system is enabled, else null
 function getWmCascadeSymbol() {
   const chk = document.getElementById('wm-cascade');
@@ -97,105 +90,42 @@ function getWmCascadePhases() {
   return [0, 1, 2].map(k => (document.getElementById(`wm-cascade-phi-${k}`)?.value || '').trim() || '0');
 }
 
-// A user symbol is real if any of its (real-implying) assumptions is set
-function isRealSymbolItem(item) {
-  return !!(item.isReal || item.isInteger || item.isNonnegative || item.isPositive);
-}
-
-// A name of the cascaded system: { item } (a custom commutative symbol, or undefined for a new
-// name), or { error } if it is taken by another table item or a preset object
-function cascadeNameCheck(name, label, hint = '') {
-  const item = wmTableItems.find(x => x.name === name);
-  if (item && (item.type !== 'symbol' || isBuiltinSymbol(item))) {
-    const kind = isBuiltinSymbol(item) ? 'built-in parameter' : (ITEM_TYPE_LABELS[item.type] || item.type);
-    return { error: `${label}: '${name}' conflicts with the ${kind} '${name}'.${hint}` };
-  }
-  if (!item && WM_PRESET_NAMES.has(name)) return { error: `${label}: '${name}' conflicts with a preset object.${hint}` };
-  return { item };
-}
-
-// Validates a phase of the cascaded system: a real numeric expression (digits, operators and pi),
-// a real custom commutative symbol, or a new identifier (created as a real symbol).
-// Returns { error, isNew }.
-function validateCascadePhase(text, k) {
-  const label = `Cascaded system: phase φ_${k}`;
-  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(text) && text !== 'pi') {
-    const check = validateVariableName(text);
-    if (!check.valid) return { error: `${label}: ${check.error}` };
-    const { error, item } = cascadeNameCheck(text, label);
-    if (error) return { error };
-    if (item && !isRealSymbolItem(item)) {
-      return { error: `${label}: symbol '${text}' must be real (set it as real, integer, nonnegative or positive).` };
-    }
-    return { error: '', isNew: !item };
-  }
-  if (/^[0-9.+\-*/()\s]*$/.test(text.replace(/\bpi\b/g, ''))) return { error: '', isNew: false };
-  return { error: `${label}: '${text}' must be a real number (e.g. pi/2) or a real symbol.` };
-}
-
-// Validates the cascade time: 't', a custom commutative symbol, or a new identifier.
-// Returns { error, isNew }.
-function validateCascadeSymbol(name) {
-  if (!name) return { error: 'Please enter the further evolution time of the cascaded system (e.g. t_c).' };
-  if (name === 't') return { error: '', isNew: false };
-  const check = validateVariableName(name);
-  if (!check.valid) return { error: `Cascaded system: ${check.error}` };
-  const { error, item } = cascadeNameCheck(name, 'Cascaded system', " Use 't', a custom commutative symbol, or a new name.");
-  return error ? { error } : { error: '', isNew: !item };
-}
-
-// Reads and validates the cascaded system; returns undefined if it is disabled,
-// null (with an error shown) if invalid, or { name, isNew, phases: [{ text, isNew }] }
-function readWmCascade(output) {
+// The cascaded system { name, phases: [{ text }] } if enabled, else undefined; the backend
+// validates the time and the phases
+function readWmCascade() {
   const name = getWmCascadeSymbol();
   if (name === null) return undefined;
-  const { error, isNew } = validateCascadeSymbol(name);
-  if (error) {
-    document.getElementById('wm-cascade-symbol')?.classList.add('invalid');
-    showOutputError(output, error);
-    return null;
-  }
-  const phases = [];
-  for (const [k, text] of getWmCascadePhases().entries()) {
-    const res = validateCascadePhase(text, k);
-    if (res.error) {
-      document.getElementById(`wm-cascade-phi-${k}`)?.classList.add('invalid');
-      showOutputError(output, res.error);
-      return null;
-    }
-    phases.push({ text, isNew: res.isNew });
-  }
-  return { name, isNew, phases };
+  return { name, phases: getWmCascadePhases().map(text => ({ text })) };
 }
 
-// Creates the new symbols of the cascaded system (name = display text): a nonnegative
-// commutative symbol for a new cascade time and real commutative symbols for new phases
-function ensureCascadeSymbol(cascade) {
+// Creates the symbols of the cascaded system missing from the table (name = display text): a
+// nonnegative commutative symbol for the cascade time, real commutative symbols for the phases that
+// the backend accepts as new identifiers (the others are numbers, or left for the backend to report);
+// a name displayed as an existing symbol becomes another name of it
+async function ensureCascadeSymbol(cascade) {
   if (!cascade) return;
-  const created = [];
+  const specs = [];
+  const seen = new Set(wmTableItems.map(x => x.name));
   const add = (name, nonnegative, notes) => {
-    if (wmTableItems.some(x => x.name === name)) return;
-    wmTableItems.push({
-      id: `${Date.now()}_${created.length}`,
-      type: 'symbol',
-      name,
-      displayName: name,
-      isReal: !nonnegative,
-      isInteger: false,
-      isNonnegative: nonnegative,
-      isPositive: false,
-      order: '0',
-      notes
-    });
-    created.push(`${nonnegative ? 'nonnegative' : 'real'} '${name}'`);
+    if (seen.has(name)) return;
+    seen.add(name);
+    specs.push({ name, displayName: name, isReal: !nonnegative, isInteger: false, isNonnegative: nonnegative,
+                 isPositive: false, order: '0', notes });
   };
-  if (cascade.isNew) add(cascade.name, true, 'Further evolution time of the cascaded system');
-  cascade.phases.forEach((ph, k) => {
-    if (ph.isNew) add(ph.text, false, `Phase of a_${k} in the cascaded system`);
-  });
+  if (cascade.name !== 't') add(cascade.name, true, 'Further evolution time of the cascaded system');
+  cascade.phases.forEach((ph, k) => add(ph.text, false, `Phase of a_${k} in the cascaded system`));
+  if (!specs.length) return;
+  const { rows } = await newSymbolRows('tab3', specs, true);
+  const created = [];
+  for (const { row, alias } of rows) {
+    if (wmTableItems.some(x => x.name === row.name)) continue;
+    wmTableItems.push(row);
+    created.push(alias ? `'${row.name}' (another name of '${alias.name}')`
+      : `${row.isNonnegative ? 'nonnegative' : 'real'} '${row.name}'`);
+  }
   if (!created.length) return;
   saveWmTableItemsToStorage();
-  renderWmTable();
+  renderWorkspaceTable('tab3');
   showToast(`Created commutative symbol${created.length > 1 ? 's' : ''} ${created.join(', ')} for the cascaded system.`);
 }
 
@@ -365,9 +295,9 @@ async function prepareWmRun(output) {
   const input = readWmSourceInput(output);
   const ctx = input && readWmPresets(output);
   if (!ctx) return null;
-  ctx.cascade = readWmCascade(output);
-  if (ctx.cascade === null || !(await confirmWmWarnings(input, ctx, output))) return null;
-  ensureCascadeSymbol(ctx.cascade);
+  ctx.cascade = readWmCascade();
+  if (!(await confirmWmWarnings(input, ctx, output))) return null;
+  await ensureCascadeSymbol(ctx.cascade);
   return { input, ctx };
 }
 
@@ -415,7 +345,7 @@ function updateCachedSolLen(ctx, solLen) {
   if (solLen > (cachedSolverSolLens[solverKey] || 1)) {
     cachedSolverSolLens[solverKey] = solLen;
     localStorage.setItem('qc_wm_solver_sol_lens', JSON.stringify(cachedSolverSolLens));
-    renderWmTable();
+    renderWorkspaceTable('tab3');
   }
 }
 

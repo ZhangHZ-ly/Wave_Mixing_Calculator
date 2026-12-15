@@ -12,12 +12,18 @@ from typing import Any, Dict, List, Tuple
 import re
 import sympy
 from sympy.core.basic import Basic
+from sympy.core.expr import Expr
+from sympy.core.function import Function
+from sympy.core.numbers import E, Float, I, pi
+from sympy.core.parameters import evaluate
+from sympy.core.symbol import Dummy, Symbol
 from sympy.functions.elementary.complexes import Abs
 from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.hyperbolic import cosh, sinh, tanh
 from sympy.functions.elementary.miscellaneous import Max, Min, cbrt, root, sqrt
 from sympy.functions.elementary.trigonometric import cos, sin
 from sympy.printing.latex import latex
+from sympy.printing.pretty.pretty_symbology import greek_unicode
 from tokenize import NUMBER, NAME, OP
 from sympy.parsing.sympy_parser import (
     convert_xor,
@@ -96,6 +102,48 @@ SAFE_GLOBALS: Dict[str, Any] = {
 }
 SAFE_GLOBALS.update(sqrt=sqrt, root=root, cbrt=cbrt, abs=Abs, max=Max, min=Min, __builtins__={})
 
+# srepr names: SymPy expression classes and constants (pi, I, ...)
+_SREPR_CLASSES = {n: o for n, o in SAFE_GLOBALS.items() if isinstance(o, type)}
+_SREPR_CONSTANTS = {n: o for n, o in SAFE_GLOBALS.items() if isinstance(o, Basic)}
+_NAMED = (Symbol, Dummy, Function, Float)  # classes taking a string (a name, a decimal)
+
+
+def read_srepr(text: str) -> Expr:
+    """Expression from its srepr, building SymPy objects only (no other code runs; text from outside is safe)."""
+    def build(n, named=False):
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float, bool) or (
+                isinstance(n, ast.Constant) and named and isinstance(n.value, str)):
+            return n.value
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub) and isinstance(n.operand, ast.Constant):
+            return -build(n.operand)
+        if isinstance(n, (ast.Tuple, ast.List)):
+            return tuple(build(e) for e in n.elts)
+        if isinstance(n, ast.Name) and n.id in _SREPR_CONSTANTS:
+            return _SREPR_CONSTANTS[n.id]
+        if isinstance(n, ast.Call) and all(k.arg for k in n.keywords):
+            f = n.func
+            if isinstance(f, ast.Name):
+                f = _SREPR_CLASSES.get(f.id)
+                if f is None:
+                    raise ValueError
+            else:
+                f = build(f)
+                if not (isinstance(f, type) and issubclass(f, Basic)):
+                    raise ValueError
+            nm = f in _NAMED
+            return f(*(build(a, nm and i == 0) for i, a in enumerate(n.args)),
+                     **{k.arg: build(k.value) for k in n.keywords})
+        raise ValueError
+
+    try:
+        with evaluate(False):
+            res = build(ast.parse(text, mode='eval').body)
+    except (SyntaxError, ValueError, TypeError) as e:
+        raise ValueError('Invalid stored function') from e
+    if not isinstance(res, Expr):
+        raise ValueError('Invalid stored function')
+    return res
+
 _AST_OK = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.keyword, ast.Name, ast.Load, ast.Constant,
            ast.Tuple, ast.List, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.MatMult, ast.USub, ast.UAdd)
 _LITERALS = ('Integer', 'Rational', 'Float')
@@ -173,7 +221,8 @@ def _check_node(node, local_dict) -> Any:
 def safe_parse(text: str, local_dict: Dict[str, Any], transformations: tuple):
     """
     parse_expr of an input text restricted to expressions: names, calls, numbers and arithmetic,
-    evaluated without Python built-ins; ValueError for anything else or for huge number powers.
+    evaluated without Python built-ins; ValueError for anything else, for names neither in local_dict
+    nor SymPy's (no symbols are created), for SymPy functions used as variables or for huge number powers.
     """
     text = text.strip()
     try:
@@ -187,8 +236,30 @@ def safe_parse(text: str, local_dict: Dict[str, Any], transformations: tuple):
         tree = ast.parse(code, mode='eval')
     except SyntaxError as e:
         raise ValueError(f'Invalid syntax: {text}') from e
+    undefined = list(dict.fromkeys(n.args[0].value for n in sorted(
+        (n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+         and n.func.id in ('Symbol', 'Function') and n.args and isinstance(n.args[0], ast.Constant)
+         and isinstance(n.args[0].value, str)), key=lambda n: n.col_offset)))
+    if undefined:
+        names = ', '.join(f"'{n}'" for n in undefined)
+        raise ValueError(f"Undefined name{'s' if len(undefined) > 1 else ''} {names}: "
+                         f"define {'them' if len(undefined) > 1 else 'it'} in the table first.")
+    # a SymPy function name used as a value: a variable of that name not defined in the table
+    callees = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    clashes = list(dict.fromkeys(n.id for n in sorted(
+        (n for n in ast.walk(tree) if isinstance(n, ast.Name) and id(n) not in callees
+         and n.id not in local_dict and isinstance(SAFE_GLOBALS.get(n.id), type)), key=lambda n: n.col_offset)))
+    if clashes:
+        names = ', '.join(f"'{n}'" for n in clashes)
+        raise ValueError(f"{names} {'are SymPy functions' if len(clashes) > 1 else 'is a SymPy function'}, "
+                         f"not {'variables' if len(clashes) > 1 else 'a variable'}: call "
+                         f"{'them' if len(clashes) > 1 else 'it'} with arguments, or define "
+                         f"{'symbols' if len(clashes) > 1 else 'a symbol'} of that name in the table.")
     _check_node(tree, local_dict)
     return eval_expr(code, local_dict, SAFE_GLOBALS)
+
+# Constants of expression input
+CONSTANTS = {'i': I, 'I': I, 'pi': pi, 'PI': pi, 'e': E}
 
 # Elementary functions exposed to expression input (wrapped per-workspace before use)
 ELEMENTARY_FUNCS = {
@@ -208,13 +279,16 @@ RESERVED_NAMES = {
     'sqrt', 'log', 'ln',
     # Quantum macros / operators
     'dag', 'Dagger', 'dagger', 'BosonNum', 'N_', 'BP', 'FP',
-    'BosonPat', 'FermionPat', 'BosonOp', 'FermionOp',
-    'MMN', 'MMN2', 'MMC', 'Pat', 'pattern',
+    'BosonPat', 'FermionPat',
+    'MMN', 'MMN2', 'Pat', 'pattern',
 }
 
 
-def is_valid_variable_name(name: str) -> Tuple[bool, str]:
-    """Validate whether name conforms to Python identifier rules and does not conflict with keywords or built-in functions/constants."""
+def is_valid_variable_name(name: str, presets=()) -> Tuple[bool, str]:
+    """
+    Validate whether name conforms to Python identifier rules and does not conflict with keywords,
+    built-in functions/constants or the `presets` (names of preset objects of a tab).
+    """
     if not name or not isinstance(name, str):
         return False, "Identifier cannot be empty."
     name = name.strip()
@@ -224,6 +298,8 @@ def is_valid_variable_name(name: str) -> Tuple[bool, str]:
         return False, f"'{name}' is a reserved Python keyword."
     if name in RESERVED_NAMES:
         return False, f"'{name}' conflicts with a built-in constant or mathematical function ({name})."
+    if name in presets:
+        return False, f"'{name}' conflicts with a preset object."
     return True, ""
 
 
@@ -266,6 +342,54 @@ def symbol_assumptions(defn: Dict[str, Any]) -> Dict[str, bool]:
         if defn.get(flag):
             return {key: True}
     return {}
+
+
+def symbol_object(defn: Dict[str, Any]) -> Symbol:
+    """
+    Symbol of a custom table symbol: named by its object id (`obj_id`, shared by the names of one
+    object; its name without one), with its assumptions.
+    """
+    return Symbol((defn.get('obj_id') or defn.get('name') or '').strip(), **symbol_assumptions(defn))
+
+
+def symbol_display(defn: Dict[str, Any]) -> str:
+    """Display text (LaTeX) of a table symbol: its display name, else its name."""
+    return (defn.get('display_name') or '').strip() or (defn.get('name') or '').strip()
+
+
+_GREEK = {c: f'\\{n} ' for n, c in greek_unicode.items()}
+
+
+def latex_key(text: str) -> str:
+    """Normalized LaTeX of a symbol's display text (alpha_0, \\alpha_{0} and α_0 give the same key)."""
+    text = ''.join(_GREEK.get(c, c) for c in (text or '').strip())
+    try:
+        return ''.join(latex(Symbol(text)).split())
+    except Exception:
+        return ''.join(text.split())
+
+
+def check_displays(entries) -> None:
+    """
+    Raises ValueError if two different objects of `entries` [(object, display text, name)] are
+    displayed alike (the same LaTeX must be the same symbol object).
+    """
+    seen: Dict[str, Tuple[Any, str]] = {}
+    for obj, text, name in entries:
+        key = latex_key(text)
+        prev = seen.setdefault(key, (obj, name))
+        if prev[0] != obj:
+            raise ValueError(f"'{prev[1]}' and '{name}' are displayed alike ({text}) but are different symbols: "
+                             f"symbols of the same LaTeX must be names of one symbol.")
+
+
+def ref_symbols(refs: Dict[str, str], symbol_defs: Dict[str, Dict[str, Any]]) -> Dict[str, Symbol]:
+    """
+    Custom symbols a saved expression was saved with (`refs`: name in its source input -> definition
+    id), as the objects of their definitions `symbol_defs` (by id).
+    """
+    return {n: symbol_object(symbol_defs[r]) for n, r in refs.items()
+            if r in symbol_defs and not symbol_defs[r].get('builtin_key')}
 
 
 def safe_subs(expr, subs: Dict[Any, Any]):

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from calculator import (
     eval_single_mode,
@@ -33,6 +33,8 @@ from calculator import (
     combine,
     render,
     title_svg,
+    name_errors,
+    latex_keys,
 )
 from calculator import common
 from calculator.simp_store import open_store
@@ -94,6 +96,11 @@ def _drop(store: Dict[str, Any], prefix: str, keep=frozenset()):
         store.pop(k, None)
 
 
+def _symbols(symbols: List[BaseModel], client: str) -> List[Dict[str, Any]]:
+    """Symbol definitions with ids in the namespace of the client (as the references of the saved expressions)."""
+    return [{**s.model_dump(), 'id': f'{client}:{s.id}' if s.id else None} for s in symbols]
+
+
 def _scoped(named: List[BaseModel], client: str, store: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     Saved-expression definitions with ids in the namespace of the client; the client's kept values
@@ -120,6 +127,11 @@ class SingleModeRequest(BaseModel):
 
 
 class SymbolDef(BaseModel):
+    # id of the table entry; `hidden` for a symbol no longer in the table but referenced by saved expressions
+    id: Optional[str] = None
+    hidden: bool = False
+    # symbol object shared by the names (table entries) of one symbol
+    obj_id: Optional[str] = None
     name: str
     display_name: Optional[str] = None
     is_real: bool = False
@@ -152,13 +164,15 @@ class NamedExprDef(BaseModel):
     id: str
     name: Optional[str] = None
     source_input: Optional[str] = None
-    # name in the source input -> id of the definition it referred to when saved
+    # name in the source input -> id of the definition (saved expression or symbol) it referred to when saved
     refs: Dict[str, str] = {}
     # orders as exact text (e.g. '1/2')
     order: Optional[str] = None
     leading_order: Optional[str] = None
     # assertion configuration of an asserted expression, applied again when rebuilt
     assertion: Optional[Dict[str, Any]] = None
+    # cascaded stage {symbol, phases, order} of an expression without assertions, applied again when rebuilt
+    cascade: Optional[Dict[str, Any]] = None
     # presets the expression was created under (for the condition checks)
     process: Optional[str] = None
     single_mode: bool = False
@@ -263,7 +277,7 @@ def api_pattern_form(req: PatternFormRequest, client: str = Depends(_client)):
         use_rem = req.use_rem
         latex_str, rem_latex, result_id = eval_pattern_form(
             req.text,
-            [s.model_dump() for s in req.symbols],
+            _symbols(req.symbols, client),
             [op.model_dump() for op in req.operators],
             _scoped(req.named_expressions, client, PF_VARIABLES),
             use_rem=use_rem,
@@ -281,7 +295,7 @@ def api_pattern_form(req: PatternFormRequest, client: str = Depends(_client)):
 def _wm_fields(req: WaveMixingRequest, client: str) -> Dict[str, Any]:
     return {'text': req.text, 'order': req.order, 'process': req.process, 'mismatch': req.mismatch,
             'single_mode': req.single_mode, 'degenerate': req.degenerate,
-            'symbols': [s.model_dump() for s in req.symbols],
+            'symbols': _symbols(req.symbols, client),
             'operators': [op.model_dump() for op in req.operators],
             'mm_operators': [mm.model_dump() for mm in req.mm_operators],
             'named_expressions': _scoped(req.named_expressions, client, WM_VARIABLES)}
@@ -466,6 +480,20 @@ def api_plot_combine(req: CombineRequest):
 
 class ClearRequest(BaseModel):
     workspace: Literal['tab2', 'tab3'] = 'tab3'
+
+
+class NamesRequest(BaseModel):
+    names: List[str] = Field(default=[], max_length=64)
+    latex: List[str] = Field(default=[], max_length=64)  # display texts of symbols
+    workspace: Literal['tab2', 'tab3'] = 'tab2'
+
+
+@app.post("/api/names/check")
+def api_check_names(req: NamesRequest):
+    # errors ('' if none) of the names as identifiers of new table entries; LaTeX keys of the display
+    # texts, with the preset symbol each one belongs to ('' if none)
+    keys, presets = latex_keys(req.latex, req.workspace)
+    return {"errors": name_errors(req.names, req.workspace), "latex_keys": keys, "latex_presets": presets}
 
 
 @app.post("/api/variables/clear")

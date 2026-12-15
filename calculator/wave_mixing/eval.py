@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cas_qwm.parametric_multimode import WMWrapper
 
-from ..common import order_by_refs, validated_name
+from ..common import order_by_refs, ref_symbols, validated_name
 from .cascaded import cascade_stage
 from .parsing import WMEvalContext, as_order, build_context, effective_degenerate, parse_input, parse_number, \
     referenced_expressions
@@ -57,8 +57,8 @@ def _bind_saved(ctx: WMEvalContext, named_expressions: List[Dict[str, Any]], see
                 direct: Set[str]) -> None:
     """
     Binds the saved expressions in the namespace of ctx: the held object of each definition, or its
-    source input evaluated again with the definitions it was saved with (and its assertions); the
-    table names are bound to their current definitions.
+    source input evaluated again with the definitions (saved expressions, symbols) it was saved with
+    (and its assertions or cascaded stage); the table names are bound to their current definitions.
     """
     s, single_mode, degenerate = ctx.solver, ctx.single_mode, ctx.degenerate
     base_dict = dict(ctx.local_dict)
@@ -75,12 +75,21 @@ def _bind_saved(ctx: WMEvalContext, named_expressions: List[Dict[str, Any]], see
             ne_str = (ne.get('source_input') or '').strip()
             if not ne_str:
                 continue
-            scope = {**base_dict, **{n: built[r] for n, r in ne.get('refs', {}).items() if r in built}}
+            refs = ne.get('refs', {})
+            syms = ref_symbols(refs, ctx.symbol_defs)
+            scope = {**base_dict, **{n: WMWrapper.from_val(o, s.processor) for n, o in syms.items()},
+                     **{n: built[r] for n, r in refs.items() if r in built}}
+            sym_defs = [*(d for d in ctx.symbols if d.get('name') not in syms),
+                        *({**ctx.symbol_defs[refs[n]], 'name': n} for n in syms)]
             try:
                 w_ne = parse_input(ne_str, ctx, scope)
                 if cfg:  # asserted expression: its assertions are applied again
-                    w_ne = replay_assertions(
-                        replace(ctx, val=w_ne, local_dict=scope, single_mode=single_mode and not replay_mm), cfg)
+                    w_ne = replay_assertions(replace(ctx, val=w_ne, local_dict=scope, symbols=sym_defs,
+                                                     single_mode=single_mode and not replay_mm), cfg)
+                elif ne.get('cascade'):  # its cascaded stage, applied again
+                    casc = ne['cascade']
+                    w_ne = evaluate_context(replace(ctx, val=w_ne, local_dict=scope, symbols=sym_defs),
+                                            int(casc.get('order', 1)), {'cascade': casc})[0]
             except Exception as e:
                 raise ValueError(f"Failed to evaluate named expression '{ne_name or ne_str}': {e}")
         # a value without an accuracy of its own takes the recorded order of the table entry

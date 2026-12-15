@@ -1,6 +1,10 @@
 """Bridge between the symbolic framework (WMWrapper, FockState) and the numerical evolution."""
 import numpy as np
-from sympy import Dummy, Poly, PolynomialError, Symbol, lambdify, sympify
+from sympy.core.symbol import Dummy, Symbol
+from sympy.core.sympify import sympify
+from sympy.polys.polyerrors import PolynomialError
+from sympy.polys.polytools import Poly
+from sympy.utilities.lambdify import lambdify
 from sympy.physics.quantum.boson import BosonOp
 from ...op_pattern import BosonNum
 from ...pattern_perturb import FockState

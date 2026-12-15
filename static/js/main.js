@@ -48,11 +48,12 @@ function renderStaticMath(root = document.body) {
 
 // Initialization
 document.addEventListener('DOMContentLoaded', () => {
-  renderTable();
-  if (!getWmMismatch() && removePmFromWmTable()) {
-    saveWmTableItemsToStorage();
-  }
-  renderWmTable();
+  renderWorkspaceTable('tab2');
+  if (!getWmMismatch()) removePmFromWmTable();
+  insertWmAmplitudeRows();
+  saveWmTableItemsToStorage();
+  renderWorkspaceTable('tab3');
+  syncSymbolKeys().then(() => { renderWorkspaceTable('tab2'); renderWorkspaceTable('tab3'); });
   onModeTypeChange();
   onWmCascadeToggle(false);
   onWmProcessChange();

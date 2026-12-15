@@ -77,7 +77,7 @@ def vac_pf(p: PF, vac_mode) -> PF:
         vac_set = {vac_mode.name if hasattr(vac_mode, 'name') else vac_mode}
     else:
         vac_set = {m.name if hasattr(m, 'name') else m for m in vac_mode}
-    vac_names = {sympify(m) for m in vac_set} | {str(m) for m in vac_set}
+    vac_names = {Symbol(m) if isinstance(m, str) else m for m in vac_set} | {str(m) for m in vac_set}
 
     new_table = {}
     for (bs, fs), tail in p.table.items():

@@ -133,7 +133,7 @@ def _falling(P):
 
 def _fit(eps, n_m, L):
     lam = 1 - eps / 2
-    J = 3 * L + 2
+    J = 3 * L + 2 if L <= 2 else 4 * L + 1
     fs = moment_series(eps, J, L, n_m, _cache['workers'])
     a = {K: fs[K - 1][(2 * lam * K, 0)] for K in range(1, J + 2)}
     for K, v in a.items():
@@ -219,8 +219,8 @@ def layer_coefficients(loss=0, n_m=1, layers=2) -> dict:
     N_0^{1-l} [Σ κ g^p θ^m G^{(m)}(θ) + Σ c g^p (16 λ³ θ)^K] (plus the orbit term with loss). With loss the
     coefficients are interpolated in ε from the grid ε = k/40.
     """
-    if layers > (1 if loss else 2):
-        raise NotImplementedError('layers above 2 (1 with loss) are not implemented')
+    if layers > (1 if loss else 4):
+        raise NotImplementedError('layers above 4 (1 with loss) are not implemented')
     x = float(loss) * _GRID
     if abs(x - round(x)) < 1e-12:
         return _grid_fit(int(round(x)), n_m, layers)
@@ -281,7 +281,7 @@ def _drive_average(one, n0, loss, nodes):
 def signal_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24):
     """
     <N_1> per weak mode (vacuum weak fields, n_m mode pairs, drive of n0 photons, g = χ t √n0) summed over the
-    harmonic layers 0, ..., `layers` (default: all implemented, 2 without loss and 1 with loss). Layer 0 is
+    harmonic layers 0, ..., `layers` (default 2 without loss, up to 4; 1 with loss). Layer 0 is
     4 λ² N_0 θ^{-n_m} U(n_m + 1, n_m, 1/θ), θ = e^{2λg} / (16 λ³ N_0); `loss`: ε = γ / (χ √N_0), γ the
     intensity loss rate of every weak mode, λ = 1 - ε/2 (layers >= 1 with loss only for n_m = 1).
     drive='coherent' (|α|² = n0): the average over the Poisson drive photon number (Gauss-Charlier quadrature with

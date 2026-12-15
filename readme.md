@@ -38,12 +38,14 @@ Calc/
 │   ├── op_pattern/          #   Layer 1: operator patterns (BosonPat, FermionPat, BosonNum, ...)
 │   ├── pattern_perturb/     #   Layer 2: pattern form (PF, pf) and perturbative expansion (PE)
 │   ├── parametric_multimode/#   Layer 3: multimode wave-mixing processors and solvers
-│   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers
+│   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers (fwm_sol_2.py: experimental FWM second order)
 │   │   ├── numeric/         #     Exact numerical evolution of given input states
 │   │   ├── grouped_evaluation.py # Values of expressions over parameter grids (plots)
 │   │   └── high_depletion/  #     Experimental, not continued: harmonic resummation of the TWM solutions at high pump depletion
 │   ├── jacobi/              #   Jacobi elliptic functions and their polynomial algebra
 │   ├── twm_dual_stimulated.py#  Three-wave mixing with two strong inputs
+│   ├── opo.py               #   Adjoint Lindbladian on normally ordered symbols, OPO steady state in 1/N_th
+│   ├── schwinger.py         #   Collective spins in Schwinger bosons (operators and states)
 │   ├── dsolve_pm.py         #   ODE solvers for polynomial × (hyperbolic) trigonometric sources
 │   └── wm_variables.py      #   Shared symbols: a_0, a_1, a_2, t, χ, Δk, n_m, g
 ├── calculator/              # Backend glue between the web UI and cas_qwm
@@ -185,11 +187,15 @@ Expressions are typed as plain text and parsed by SymPy with implicit multiplica
 | `BP(a, is_annihilation, e1, ...)`, `FP(c, is_annihilation, e1, ...)` | Explicit boson / fermion pattern (`BosonPat` / `FermionPat`), e.g. `BP(a, True, 2, 2)` $=a^2(a^\dagger)^2$. |
 | `exp`, `sin`, `cos`, `sinh`, `cosh`, `tanh`, `sqrt` | Elementary functions; they may take operator arguments, e.g. `cos(N_(a))`. |
 | `diff(expr, x)` | Derivative with respect to a commutative symbol. |
-| `i` or `I`, `pi`, `e` | Imaginary unit, $\pi$, Euler's number. |
+| `i` or `I`, `pi` (also `PI`), `e` | Imaginary unit, $\pi$, Euler's number. |
 
-Identifiers you define must be valid Python names (letters, digits, underscores; not starting with a digit) and must not clash with the reserved names above (`i`, `e`, `pi`, `exp`, `dag`, `N_`, `Pat`, `BP`, `FP`, `MMN`, …). Names containing digits or underscores, such as `a1` or `b_1`, are never split into several symbols.
+Identifiers you define must be valid Python names (letters, digits, underscores; not starting with a digit) and must not clash with the reserved names above (`i`, `e`, `pi`, `exp`, `dag`, `N_`, `Pat`, `BP`, `FP`, `MMN`, …) or the preset objects of the tab (`diff`, `Derivative`, `Pow`; in Tab 3 also `t`, `g`, `n_m`, `a_0`, `a_1`, `a_2`). The backend checks every new name. Names containing digits or underscores, such as `a1` or `b_1`, are never split into several symbols.
 
-Inputs are evaluated as expressions only: names, function calls, numbers and arithmetic. Quoted text, attribute access (`x.y`) and other Python syntax are rejected, and only SymPy's mathematical functions and constants are available besides the names above. Powers of numbers with more than $10^4$ digits, and numbers beyond $10^5$ given to SymPy functions such as `factorial`, are also rejected.
+Every other name must be defined in the tab's table: an undefined name is reported as an error (e.g. *Undefined name 'x'*), not taken as a new symbol. A SymPy function name used as a variable (e.g. `gamma*x`, where `gamma` is not in the table) is reported too; defining a symbol of that name in the table makes it a variable. Inputs are evaluated as expressions only: names, function calls, numbers and arithmetic. Quoted text, attribute access (`x.y`) and other Python syntax are rejected, and only SymPy's mathematical functions and constants are available besides the names above. Powers of numbers with more than $10^4$ digits, and numbers beyond $10^5$ given to SymPy functions such as `factorial`, are also rejected.
+
+**Symbols and their LaTeX.** A symbol is one object, which may have several names (table rows): symbols of the same LaTeX (display name) are the same object, so `alpha_0`, `\alpha_0` and `α_0` all denote one symbol. A new row whose LaTeX already belongs to a symbol becomes another name of it and takes its assumptions (and order); editing the LaTeX, assumptions or order of a row changes all names of its symbol, and a symbol cannot take the LaTeX of another one or of a preset symbol (e.g. $t$, $g$, $n_m$ in Tab 3).
+
+A saved expression keeps the definitions it was saved with: when a symbol it uses is deleted from the table, the symbol is kept out of sight for that expression only (other inputs report it as undefined), so the expression can still be rebuilt. An identifier the expression used that was renamed, deleted or overwritten since is noted in its row: *The original identifier of "x" has been removed*. *Reset Defaults* drops the kept definitions together with the saved expressions.
 
 ### Tab 1 — Single Mode
 
@@ -205,7 +211,7 @@ Reorders a single-mode operator product $\;c_1^{e_1}\, c_2^{e_2}\, c_3^{e_3}\cdo
    - **Normal Order** — all creation operators to the left.
 
    The result panel also states whether the result is Hermitian.
-6. **Import to Tab 2 as PF** saves the result as a named variable in the Tab 2 table, so it can be reused in further expressions.
+6. **Import to Tab 2 as PF** saves the result as a named variable in the Tab 2 table, so it can be reused in further expressions. The operator and the exponent letters missing from the Tab 2 table are added to it (the letters as nonnegative integer symbols).
 
 *Example:* boson `a`, first operator *Annihilation*, exponents `1, 2, 1` → PatForm $(1+\hat N)\hat N$, normal order $2a^\dagger a + (a^\dagger)^2 a^2$.
 
@@ -264,6 +270,7 @@ In addition to the general syntax, the following objects are predefined in this 
 | `MMN(a_s)` | Multimode number operator $\sum_\text{modes} \hat N_1$; `MMN(a_s, d)` adds a shift $d$ per mode. |
 | `MMN2(d)` | `N_t` shifted by $d\,n_m$. |
 | `nlc`, `pm` | Nonlinear coupling $\chi$ and phase mismatch $\Delta k$. |
+| `alpha_0`, `alpha_2`, `beta_0`, `beta_1`, `beta_2` | Coherent amplitudes of the assertions: $\alpha_0$ / $\alpha_2$ of the drive (down-conversion and four-wave mixing / state transfer), $\beta_j$ of a seeded mode $a_j$. Built-in table rows of fixed order (the drive amplitude of the drive's order, the others of order 0) whose assumptions can be set, e.g. a positive $\alpha_0$. |
 | `t`, `g` | Time and parametric gain. |
 | `n_m` | Number of mode pairs. |
 
@@ -276,13 +283,13 @@ Examples:
 - `dag(a_s)*a_s` — photon number of a single signal mode;
 - `a_s a_i` — two-mode correlation $\sum_\text{modes} a_1(t)a_2(t)$.
 
-**Cascaded system.** Tick *Cascaded system: time* to let the calculated expression evolve through a second, identical wave-mixing stage for a further time. The time box defaults to `t` (the same duration as the first stage); you can replace it with the name of a new or existing custom commutative symbol, e.g. `t_c`. The phase boxes $\varphi_0, \varphi_1, \varphi_2$ (default 0) give each input operator of the second stage a phase, $a_k \to e^{i\varphi_k} a_k(t_c)$; the multimode operators take the phases of their two fields. A phase is a real number (e.g. `pi/2`), a real custom symbol, or a new name (created as a real symbol). The boxes can be edited at any time, but they only take effect while the checkbox is ticked. An empty time box means `t`, an empty phase box 0.
+**Cascaded system.** Tick *Cascaded system: time* to let the calculated expression evolve through a second, identical wave-mixing stage for a further time. The time box defaults to `t` (the same duration as the first stage); you can replace it with the name of a new or existing custom commutative symbol, e.g. `t_c`. The phase boxes $\varphi_0, \varphi_1, \varphi_2$ (default 0) give each input operator of the second stage a phase, $a_k \to e^{i\varphi_k} a_k(t_c)$; the multimode operators take the phases of their two fields. A phase is a real number (e.g. `pi/2`), a real custom symbol, or a new name (created as a real symbol; a name whose LaTeX is that of an existing symbol becomes another name of it). New names are added to the Tab 3 table before the calculation (Plot Output adds them again if they were deleted since). The boxes can be edited at any time, but they only take effect while the checkbox is ticked. An empty time box means `t`, an empty phase box 0.
 
 #### Step 3 — Calculate and read the result
 
 Click **Calculate Evolution**. The result is shown as a function of time $t$; **Display in terms of gain** rewrites it in terms of the parametric gain operator $\hat g$ (e.g. $\hat g = \chi t\sqrt{\hat N_0}$ for phase-matched down-conversion), which usually gives a much more compact form. Click again to switch back to time.
 
-**Save to Table** stores the result (in its time or gain form) as a named variable that can be reused in later Tab 3 expressions — for example, save `dag(a_s) a_s` as `Ns` and then compute `Ns^2 - Ns`. The variable is recorded with the order its result actually reaches; when this is below the preset (see Step 1), a notice is shown after the calculation and the save dialog marks it.
+**Save to Table** stores the result (in its time or gain form) as a named variable that can be reused in later Tab 3 expressions — for example, save `dag(a_s) a_s` as `Ns` and then compute `Ns^2 - Ns`. The variable is recorded with the order its result actually reaches; when this is below the preset (see Step 1), a notice is shown after the calculation and the save dialog marks it. A result of a cascaded system is saved with its cascaded stage, applied again if the backend has to rebuild it.
 
 Before calculating, the page checks your expression against the presets and warns you when
 
@@ -311,7 +318,7 @@ and click **Calculate under Assertions**. With all three ticked, the result is t
 Results evaluated under assertions are expectation values. Besides **Display in terms of gain** and **Copy LaTeX**, the output area offers:
 
 - **Display in exponentials**: the displayed result rewritten with exponentials (`rewrite(exp)`, then expanded). In terms of gain, the gain form itself is rewritten, i.e. $t$ is converted to $g$ before the rewriting. Click again to switch back.
-- **Save to Table**: saves the result to the Tab 3 table as an **Asserted Expression** (its own badge), together with its assertion configuration: the asserted input states, the preset order and the cascaded stage, if any. Clicking the row shows this configuration read-only. If the backend no longer holds the value (e.g. after a restart), it rebuilds it from the source input and applies the same assertions again.
+- **Save to Table**: saves the result to the Tab 3 table as an **Asserted Expression** (its own badge), together with its assertion configuration: the asserted input states, the preset order and the cascaded stage, if any. Clicking the row shows this configuration read-only. If the backend no longer holds the value (e.g. after a restart), it rebuilds it from the source input and applies the same assertions again, with the symbols it was saved with (also those of its cascaded stage).
 
 An asserted expression can be referenced in later Tab 3 inputs like any saved expression. When an input combines an asserted expression with content under no assertions (e.g. `a_s`, or saved expressions of operators) or with an asserted expression of another configuration, an *Assertion Inconsistency Warning* lists the mixed items before the calculation; you can cancel or force continue. Seeding is not compared, so an expression asserted only by seeding is treated like an unasserted one. Under the Single Mode preset, a seeded expression saved under Multimode keeps only its seeded modes (the multimode rest and $n_m$ are set to zero); a degenerate seed is evaluated again from its source input in degenerate single-mode processing. The seed's degeneracy must match that of the preset, otherwise the calculation stops with an error.
 
@@ -365,7 +372,7 @@ The web page talks to the FastAPI backend through JSON endpoints, which can also
 |---|---|
 | `POST /api/single_mode` | Tab 1 calculation. |
 | `POST /api/pattern_form` | Tab 2 calculation (`use_rem` for the remainder mode). |
-| `POST /api/wave_mixing` | Tab 3 evolution of an expression. Besides `text`, `process`, `mismatch`, `order` and `use_gain`, it accepts `single_mode` and `degenerate` (effective only together with `single_mode` in down-conversion), and the cascaded stage `cascade_symbol` (the further evolution time; omitted: no cascade) with `cascade_phases` (the phases of the input operators). The response `order` is the accuracy order the result actually reaches; `has_default_ops` tells whether the default modes remain. |
+| `POST /api/wave_mixing` | Tab 3 evolution of an expression. Besides `text`, `process`, `mismatch`, `order` and `use_gain`, it accepts `single_mode` and `degenerate` (effective only together with `single_mode` in down-conversion), and the cascaded stage `cascade_symbol` (the further evolution time; omitted: no cascade) with `cascade_phases` (the phases of the input operators); symbols among them must be listed in `symbols`. A symbol in `symbols` may carry its table `id` (the value of saved expressions' `refs`), `hidden` (bound only in the saved expressions referencing it) and `obj_id`, shared by the names of one symbol object; different symbols displayed alike are refused. The response `order` is the accuracy order the result actually reaches; `has_default_ops` tells whether the default modes remain. |
 | `POST /api/wave_mixing/assert` | Tab 3 evaluation under input-state assertions: `coherent_drive`, `vacuum_signal`, `vacuum_other_weak`, and the coherent seeding `seed_mode` (omitted: no seeding; down-conversion `1` signal / `0` degenerate, state transfer `1` signal / `0` pump, ignored for four-wave mixing), `seed_vac_c` (coupled mode in vacuum, else coherent) and `seed_observed`, besides the fields of `/api/wave_mixing`. |
 | `POST /api/wave_mixing/check` | Pre-calculation checks of a Tab 3 request: `condition_conflicts` (referenced saved expressions created under another process or single-mode setting: `{name, reason}`), `assertion_conflicts` (asserted expressions mixed with unasserted content or another assertion configuration: `{name, kind}`, with `kind` `asserted` (and its `assertion`, `process` and `single_mode`), `seeded`, `saved` or `operator`; the frontend writes the reasons), and `insufficient_orders` (saved expressions, or four-wave-mixing evolved operators, recorded below the order their terms need: `{name, kind, order, required_order}`). |
 | `POST /api/wave_mixing/plot/params` | Parameters (`symbols`: `{key, latex, real, angle}`), LaTeX and the largest numbers of colors and line styles (`limits`) of the Plot Output expectation value: the fields of `/api/wave_mixing/assert`, with the assertions fixed to coherent drive and vacuum. |
@@ -375,7 +382,8 @@ The web page talks to the FastAPI backend through JSON endpoints, which can also
 | `POST /api/plot/section` | 2D section of a 3D plot specification `spec`: the line from `start` to `end` (`"x, y"`), or at `angle` for polar coordinates; returns the plot specification `spec` and an SVG. |
 | `POST /api/plot/combine` | Combined 2D plot of `specs` with `title`, `legend_title`, `dual_y` and `ylabel`; with `check`, only its legend dimension, limit and whether the y-axis labels differ. |
 | `POST /api/wave_mixing/assert/exp` | Exponential form (LaTeX) of a Tab 3 result (`result_id`); `use_gain` for the gain form. |
-| `POST /api/variable/save` | Save a Tab 2 / Tab 3 result (`result_id`) as the saved expression of definition `id`; `status` is `expired` if the result is no longer kept (it is then rebuilt from its source input when used). Named expressions sent with a request may carry the `assertion` configuration of an asserted expression, which is applied again when it is rebuilt. |
+| `POST /api/variable/save` | Save a Tab 2 / Tab 3 result (`result_id`) as the saved expression of definition `id`; `status` is `expired` if the result is no longer kept (it is then rebuilt from its source input when used). Named expressions sent with a request may carry the `assertion` configuration of an asserted expression, or the `cascade` stage (`{symbol, phases, order}`) of a cascaded result without assertions, which is applied again when it is rebuilt. |
+| `POST /api/names/check` | Errors (`errors`, `''` for a valid name) of `names` as identifiers of new table entries of `workspace` (`tab2` / `tab3`): invalid identifiers, reserved names and preset objects. For the symbol display texts `latex`: their normalized LaTeX (`latex_keys`; alike displays give the same key) and the preset symbol displayed alike (`latex_presets`, `''` if none). |
 | `POST /api/variables/clear` | Drop the saved expressions kept for the Tab 2 or Tab 3 table (`workspace`: `tab2` / `tab3`; used by *Reset Defaults*). |
 
 Calculation responses of Tab 2 and Tab 3 carry a `result_id` (the last 256 results are kept). Saved expressions are kept per client, given by the `X-Client-Id` header (requests without it share the client `local`); a request keeps only those of the client among its `named_expressions` (the others are rebuilt from their source inputs when needed), and a client idle for a day loses them. Custom orders apply only to the request that sends them.

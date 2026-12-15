@@ -6,17 +6,16 @@ from typing import Any, Dict, List, Optional, Tuple
 from cas_qwm.op_pattern import BosonNum, BosonPat, FermionPat
 from cas_qwm.pattern_perturb import PF, pf
 from sympy.core.function import _mexpand, diff
-from sympy.core.numbers import I, pi
 from sympy.core.singleton import S
 from sympy.core.symbol import Symbol
 from sympy.core.sympify import sympify
-from sympy.functions.elementary.exponential import exp
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
 from sympy.physics.quantum.fermion import FermionOp
 from sympy.printing.latex import latex
 
 from .common import (
+    CONSTANTS,
     DAGGER_ALIASES,
     ELEMENTARY_FUNCS,
     TRANSFORMS,
@@ -24,9 +23,15 @@ from .common import (
     safe_parse,
     safe_subs,
     order_by_refs,
-    symbol_assumptions,
+    check_displays,
+    ref_symbols,
+    symbol_display,
+    symbol_object,
     validated_name,
 )
+
+# names of the preset objects of the Tab 2 input besides the reserved names
+PRESET_NAMES = frozenset({'diff', 'Derivative', 'Pow', 'pow'})
 
 
 PF_VARIABLES: Dict[str, PF] = {}
@@ -166,10 +171,7 @@ def eval_pattern_form(
     _diff_fn = lambda expr, *args, **kwargs: expr.diff(*args, **kwargs) if hasattr(expr, 'diff') else diff(expr, *args, **kwargs)
 
     local_dict: Dict[str, Any] = {
-        'i': I,
-        'I': I,
-        'pi': pi,
-        'e': exp(1),
+        **CONSTANTS,
         **{k: _wrap_fn(fn) for k, fn in ELEMENTARY_FUNCS.items()},
         **dict.fromkeys(DAGGER_ALIASES, _dag_fn),
         **dict.fromkeys(('N_', 'BosonNum'), _make_boson_num),
@@ -182,15 +184,18 @@ def eval_pattern_form(
 
     disp_subs = {}
 
-    # Register symbols as scalar PF (or Expr when use_rem=True)
+    # Register symbols as scalar PF (or Expr when use_rem=True), the names of one object bound to it;
+    # hidden ones (left the table but referenced by saved expressions) only for the saved expressions
+    symbol_defs = {s['id']: s for s in symbols if s.get('id')}
     for s in symbols:
         s_name = validated_name(s, 'symbol')
-        sym_obj = Symbol(s_name, **symbol_assumptions(s))
-        local_dict[s_name] = _out(sym_obj)
-
-        d_name = (s.get('display_name') or '').strip()
-        if d_name and d_name != s_name:
+        sym_obj = symbol_object(s)
+        if not s.get('hidden'):
+            local_dict[s_name] = _out(sym_obj)
+        d_name = symbol_display(s)
+        if d_name != sym_obj.name:
             disp_subs[sym_obj] = Symbol(d_name)
+    check_displays((symbol_object(s), symbol_display(s), s['name']) for s in symbols)
 
     # Register field operators
     for op in operators:
@@ -203,7 +208,8 @@ def eval_pattern_form(
             disp_subs[Symbol(op_name)] = Symbol(d_name)
 
     # Saved expressions: the stored object of each definition, or its source input re-evaluated
-    # with the definitions it was saved with; the table names are bound to their current definitions
+    # with the definitions (saved expressions, symbols) it was saved with; the table names are bound
+    # to their current definitions
     base_dict = dict(local_dict)
     built: Dict[str, PF] = {}
     for ne in order_by_refs(named_expressions):
@@ -213,7 +219,9 @@ def eval_pattern_form(
             ne_str = (ne.get('source_input') or '').strip()
             if not ne_str:
                 continue
-            scope = {**base_dict, **{n: _bind(built[r]) for n, r in ne.get('refs', {}).items() if r in built}}
+            refs = ne.get('refs', {})
+            scope = {**base_dict, **{n: _out(o) for n, o in ref_symbols(refs, symbol_defs).items()},
+                     **{n: _bind(built[r]) for n, r in refs.items() if r in built}}
             try:
                 p_ne = _to_pf(safe_parse(ne_str, scope, TRANSFORMS), use_rem)
             except Exception as e:

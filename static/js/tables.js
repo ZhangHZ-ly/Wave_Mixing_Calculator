@@ -51,6 +51,9 @@ function renderWorkspaceTable(ws) {
         if (item.isNonnegative) attrs.push('Non-negative');
         if (item.isPositive) attrs.push('Positive');
         attrOrDef = attrs.length ? attrs.join(', ') : 'Complex';
+        if (item.builtinKey) attrOrDef = `Coherent amplitude (built-in, fixed order): ${attrOrDef}`;
+        const others = items.filter(x => x.type === 'symbol' && x.objId && x.objId === item.objId && x.id !== item.id);
+        if (others.length) attrOrDef += `\nSame symbol as: ${others.map(x => x.name).join(', ')}`;
       }
     } else if (item.type === 'operator') {
       const isBoson = item.kind === 'boson';
@@ -77,6 +80,7 @@ function renderWorkspaceTable(ws) {
         attrOrDef = item.assertion
           ? `[Asserted: ${assertionConds(item.assertion, itemProcess(item, curProcess), item.single_mode === true).join(', ')}]\n${item.sourceInput}`
           : item.sourceInput;
+        if (item.cascade) attrOrDef = `[Cascaded: further time ${item.cascade.symbol}]\n` + attrOrDef;
 
         // Evaluate condition conflicts via propositional logic
         const itemProc = itemProcess(item);
@@ -110,7 +114,15 @@ function renderWorkspaceTable(ws) {
       }
     }
 
-    const rowNote = item.notes || (isPm ? 'Phase mismatch parameter (Δk)' : '');
+    let rowNote = item.notes || (isPm ? 'Phase mismatch parameter (Δk)' : '');
+    // identifiers of the saved expression renamed, deleted or overwritten in the table since
+    const removed = item.type === 'named_expr' ? removedRefs(item, items)
+      .map(n => `The original identifier of "${n}" has been removed`) : [];
+    if (removed.length) {
+      const html = removed.map(m => `<span class="cell-removed-ref">${escapeHtml(m)}</span>`).join('<br>');
+      notesStr = item.notes ? `${escapeHtml(item.notes)}<br>${html}` : html;
+      rowNote = [item.notes, ...removed].filter(Boolean).join('\n');
+    }
     attachRowTooltip(tr, attrOrDef, isWm ? 'click to view details or edit\nright-click for more options' : 'click to edit\nright-click for more options', rowNote);
 
     tr.innerHTML = `
@@ -143,14 +155,6 @@ function renderWorkspaceTable(ws) {
 
     tbody.appendChild(tr);
   });
-}
-
-function renderTable() {
-  renderWorkspaceTable('tab2');
-}
-
-function renderWmTable() {
-  renderWorkspaceTable('tab3');
 }
 
 function insertIntoInput(inputId, str) {
@@ -439,20 +443,22 @@ function findDuplicateIndex(arr, name) {
   return arr.findIndex(x => x.name === name && (!activeEditItem || x.id !== activeEditItem.id));
 }
 
-// Overwrite arr[dupIndex] (keeping its id) and drop the edited item if it is a different entry
+// Overwrite arr[dupIndex] by a new entry (a new id: saved expressions referencing the old one keep
+// it) and drop the edited item if it is a different entry; returns the new entry
 function overwriteDuplicate(arr, dupIndex, data) {
-  arr[dupIndex] = { id: arr[dupIndex].id, ...data };
+  arr[dupIndex] = { id: String(Date.now()), ...data };
   if (activeEditItem && activeEditItem.id !== arr[dupIndex].id) {
     const idxToRemove = arr.findIndex(x => x.id === activeEditItem.id);
     if (idxToRemove !== -1) arr.splice(idxToRemove, 1);
   }
+  return arr[dupIndex];
 }
 
 function confirmOverwrite(name) {
   return confirm(`Identifier '${name}' already exists in the table. Do you want to overwrite its definition?`);
 }
 
-function saveSymbol() {
+async function saveSymbol() {
   const name = document.getElementById('sym-name').value.trim();
   const disp = document.getElementById('sym-disp').value.trim() || name;
   const flags = {};
@@ -471,45 +477,58 @@ function saveSymbol() {
     return;
   }
 
-  const check = validateVariableName(name);
-  if (!check.valid) {
-    alert(check.error);
+  const ws = activeWorkspace;
+  const edited = activeEditItem;
+  const chk = await checkSymbols(ws, [name], [disp]);
+  if (chk.errors[0]) {
+    alert(chk.errors[0]);
+    return;
+  }
+  // one symbol object per LaTeX: a new symbol of an existing LaTeX is another name of that object
+  const other = findSymbolObject(ws, chk.keys[0], edited ? edited.objId : null);
+  if (edited && other) {
+    alert(`The LaTeX '${disp}' is that of the symbol '${other.name}': a symbol cannot take the LaTeX of another one.`);
+    return;
+  }
+  if (!other && chk.presets[0]) {
+    alert(`'${disp}' is displayed as the preset symbol '${chk.presets[0]}'.`);
     return;
   }
 
-  const arr = getWorkspaceArray(activeWorkspace);
+  const arr = getWorkspaceArray(ws);
   const dupIndex = findDuplicateIndex(arr, name);
+  let fields;
+  if (other) {
+    fields = symbolObjectFields(other);
+  } else {
+    const base = edited || (dupIndex !== -1 ? arr[dupIndex] : null);
+    const builtinKey = base && base.builtinKey;
+    fields = { objId: builtinKey || (edited && edited.objId) || null, displayName: disp, latexKey: chk.keys[0], ...flags };
+    if (builtinKey) fields.builtinKey = builtinKey;
+    if (isWm) fields.order = base && isBuiltinSymbol(base) ? orderText(base.order) : symOrder;
+  }
+  const objectPart = Object.fromEntries(SYMBOL_OBJECT_FIELDS.filter(f => fields[f] !== undefined).map(f => [f, fields[f]]));
+
+  let row;
   if (dupIndex !== -1) {
     if (!confirmOverwrite(name)) return;
-    const base = activeEditItem || arr[dupIndex];
-    overwriteDuplicate(arr, dupIndex, {
-      type: 'symbol',
-      builtinKey: base.builtinKey,
-      name: name,
-      displayName: disp,
-      ...flags,
-      notes: notes,
-      order: isBuiltinSymbol(base) ? orderText(arr[dupIndex].order) : symOrder
-    });
-    saveWorkspaceToStorage(activeWorkspace);
-    closeModal('symbolModal');
-    showToast(`Symbol '${name}' overwritten successfully!`);
-    return;
-  }
-
-  if (activeEditItem) {
-    Object.assign(activeEditItem, { name, displayName: disp, ...flags, notes });
-    if (isWm && !isBuiltinSymbol(activeEditItem)) {
-      activeEditItem.order = symOrder;
-    }
+    row = overwriteDuplicate(arr, dupIndex, { type: 'symbol', name, notes, ...fields });
+  } else if (edited) {
+    row = Object.assign(edited, { name, notes, ...fields });
   } else {
-    const newSym = { id: String(Date.now()), type: 'symbol', name, displayName: disp, ...flags, notes };
-    if (isWm) newSym.order = symOrder;
-    arr.push(newSym);
+    row = { id: String(Date.now()), type: 'symbol', name, notes, ...fields };
+    arr.push(row);
   }
+  if (!row.objId) row.objId = `s${row.id}`;
+  if (!other) updateSymbolObject(ws, row.objId, objectPart);
 
-  saveWorkspaceToStorage(activeWorkspace);
+  saveWorkspaceToStorage(ws);
   closeModal('symbolModal');
+  if (other) {
+    showToast(`'${name}' is another name of the symbol '${other.name}' (the same LaTeX); it takes its assumptions${isWm ? ' and order' : ''}.`, 5000);
+  } else if (dupIndex !== -1) {
+    showToast(`Symbol '${name}' overwritten successfully!`);
+  }
 }
 
 function openOperatorModal(defaultKind, itemId, ws) {
@@ -541,7 +560,7 @@ function openOperatorModal(defaultKind, itemId, ws) {
   document.getElementById('operatorModal').classList.add('active');
 }
 
-function saveOperator() {
+async function saveOperator() {
   const kind = document.getElementById('op-kind').value;
   const name = document.getElementById('op-var-name').value.trim();
   const disp = document.getElementById('op-disp').value.trim() || name;
@@ -558,9 +577,9 @@ function saveOperator() {
     return;
   }
 
-  const check = validateVariableName(name);
-  if (!check.valid) {
-    alert(check.error);
+  const nameErr = await nameError(name, activeWorkspace);
+  if (nameErr) {
+    alert(nameErr);
     return;
   }
 
@@ -742,37 +761,43 @@ async function saveAnswerExpression() {
   const name = document.getElementById('ne-name').value.trim();
   const notes = document.getElementById('ne-notes').value.trim();
 
-  const check = validateVariableName(name);
-  if (!check.valid) {
-    alert(check.error);
+  const nameErr = await nameError(name, WM_SAVE_SOURCES[activeWorkspace] ? 'tab3' : 'tab2');
+  if (nameErr) {
+    alert(nameErr);
     return;
   }
 
   if (activeWorkspace === 'tab1') {
     const type = document.getElementById('sm-type').value;
     const opName = document.getElementById('sm-name').value.trim() || (type === 'boson' ? 'a' : 'c');
-    if (!tableItems.some(x => x.name === opName)) {
-      tableItems.push({
-        id: String(Date.now() - 1),
-        type: 'operator',
-        kind: type,
-        name: opName,
-        displayName: opName,
-        notes: ''
-      });
-    }
-
     // Same exponent tokens as the backend; the creation-first product is Pat(dag(op), ...)
     const exps = document.getElementById('sm-exponents').value.match(/[a-zA-Z][a-zA-Z0-9_]*|\d+/g) || [];
     const opArg = document.getElementById('sm-first-op').value === 'creation' ? `dag(${opName})` : opName;
     const smSource = exps.every(x => /^0+$/.test(x)) ? '1' : `Pat(${opArg}, ${exps.join(', ')})`;
+
+    // the operator and the exponent letters (nonnegative integers) missing from the Tab 2 table are created
+    const missing = n => !tableItems.some(x => x.name === n);
+    const letters = smSource === '1' ? [] : [...new Set(exps.filter(x => !/^\d+$/.test(x)))].filter(missing);
+    const opErr = missing(opName) ? await nameError(opName, 'tab2') : '';
+    const syms = opErr ? { rows: [] } : await newSymbolRows('tab2', letters.map(n => ({
+      name: n, displayName: n, isReal: false, isInteger: true, isNonnegative: true, isPositive: false,
+      notes: 'Exponent of a single-mode result' })));
+    if (opErr || syms.error) {
+      alert(`Cannot import '${opErr ? opName : syms.name}' to the Tab 2 table: ${opErr || syms.error}`);
+      return;
+    }
+    const created = syms.rows.map(r => r.row);
+    if (missing(opName)) {
+      created.unshift({ id: `${Date.now()}_op`, type: 'operator', kind: type, name: opName, displayName: opName, notes: '' });
+    }
     const entry = upsertNamedItem(tableItems, name, {
       sourceInput: smSource,
-      refs: {},
+      refs: namedRefs(smSource, [...tableItems, ...created]),
       latex: currentSingleModeLatex,
       notes: notes
     }, 'Tab 2');
     if (!entry) return;
+    tableItems.push(...created);
 
     saveWorkspaceToStorage('tab2');
     closeModal('saveAnswerModal');
@@ -786,10 +811,16 @@ async function saveAnswerExpression() {
   if (wm) {
     const r = wm.result();
     resultId = r.result_id;
+    // the cascaded stage of a result without assertions is kept with it (with the preset order)
+    const ownCascade = !wm.asserted && r.ctx && r.ctx.cascade
+      ? { ...cascadeConfig(r.ctx.cascade), order: r.ctx.orderVal } : null;
+    const cascade = wm.asserted ? (r.assertion && r.assertion.cascade) : ownCascade;
     entry = upsertNamedItem(arr, name, {
       ...(wm.asserted ? { assertion: r.assertion } : {}),
+      ...(ownCascade ? { cascade: ownCascade } : {}),
       sourceInput: r.sourceInput,
-      refs: namedRefs(r.sourceInput, arr),
+      // with the symbols of the cascaded stage, rebuilt with the assertions
+      refs: namedRefs([r.sourceInput, ...(cascade ? [cascade.symbol, ...cascade.phases] : [])].join(' '), arr),
       latex_t: r.latex_t,
       latex_g: r.latex_g,
       order: r.order,
@@ -869,13 +900,13 @@ function openRenameModal(itemId, ws) {
   document.getElementById('renameModal').classList.add('active');
 }
 
-function applyRename() {
+async function applyRename() {
   if (!activeEditItem) return;
   const newName = document.getElementById('rename-input').value.trim();
   const newNotes = document.getElementById('rename-notes').value.trim();
-  const check = validateVariableName(newName);
-  if (!check.valid) {
-    alert(check.error);
+  const nameErr = await nameError(newName, activeWorkspace);
+  if (nameErr) {
+    alert(nameErr);
     return;
   }
   const arr = getWorkspaceArray(activeWorkspace);

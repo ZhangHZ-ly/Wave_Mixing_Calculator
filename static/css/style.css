@@ -390,6 +390,7 @@
   .badge-info { background: #e0f2fe; color: #0369a1; }
   .badge-gray { background: #f1f5f9; color: #475569; }
   .badge-danger { background: #fee2e2; color: #991b1b; }
+  .cell-removed-ref { color: var(--danger); font-size: 0.85em; }
   .badge-asserted { background: #ede9fe; color: #5b21b6; }
   .badge-editable {
     cursor: pointer;

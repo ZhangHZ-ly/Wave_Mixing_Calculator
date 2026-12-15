@@ -14,6 +14,9 @@ Layered architecture (in ascending order of abstraction, descending order of pri
    ring with its Lamé solver (jacobi.dsolve_lame) and its PF/PE coefficient algebra
    (jacobi.elliptic_algebra); twm_dual_stimulated applies it to the single-mode three-wave mixing
    with two strong inputs.
+5. opo, schwinger:
+   opo: adjoint Lindbladian on normally ordered symbols and the single-pair OPO steady state in 1/N_th;
+   schwinger: collective spins as two-mode boson expressions and states.
 
 Lazy loading is implemented via PEP 562 (__getattr__, __dir__).
 Submodules and their exported symbols are loaded on demand upon first access,
@@ -88,6 +91,8 @@ if TYPE_CHECKING:
     )
     from .jacobi import jacobi_sn, jacobi_cn, jacobi_dn, jacobi_epsilon
     from .twm_dual_stimulated import TWMDualSolver, exact_fock_apply
+    from .opo import AdjointLindblad, stationary_moments, OPO
+    from .schwinger import Schwinger
 
 # Submodules in priority order (op_pattern is the base layer with highest priority)
 _PRIORITY_MODULES: List[str] = [
@@ -96,6 +101,8 @@ _PRIORITY_MODULES: List[str] = [
     'cas_qwm.parametric_multimode',
     'cas_qwm.jacobi',
     'cas_qwm.twm_dual_stimulated',
+    'cas_qwm.opo',
+    'cas_qwm.schwinger',
 ]
 
 _SUBMODULES: Dict[str, str] = {
@@ -104,6 +111,8 @@ _SUBMODULES: Dict[str, str] = {
     'parametric_multimode': 'cas_qwm.parametric_multimode',
     'jacobi': 'cas_qwm.jacobi',
     'twm_dual_stimulated': 'cas_qwm.twm_dual_stimulated',
+    'opo': 'cas_qwm.opo',
+    'schwinger': 'cas_qwm.schwinger',
 }
 
 _MODULE_EXPORTS: Dict[str, List[str]] = {
@@ -174,6 +183,14 @@ _MODULE_EXPORTS: Dict[str, List[str]] = {
         'TWMDualSolver',
         'exact_fock_apply',
     ],
+    'cas_qwm.opo': [
+        'AdjointLindblad',
+        'stationary_moments',
+        'OPO',
+    ],
+    'cas_qwm.schwinger': [
+        'Schwinger',
+    ],
 }
 
 # Construct static symbol mapping in priority order.
@@ -190,6 +207,8 @@ __all__: List[str] = [
     'parametric_multimode',
     'jacobi',
     'twm_dual_stimulated',
+    'opo',
+    'schwinger',
 ]
 _seen: Set[str] = set(__all__)
 for _mod_name in _PRIORITY_MODULES:

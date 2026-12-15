@@ -10,7 +10,7 @@ from cas_qwm.pattern_perturb import PF
 from cas_qwm.pattern_perturb.pattern_form import _ps, bn_simp
 from cas_qwm.parametric_multimode import WMWrapper
 from cas_qwm.parametric_multimode.sym_sol_wrapped.wm_processor import unify_radicand
-from cas_qwm.wm_variables import a_p, a_i, t_, nlc, pm, alpha_0, alpha_2, gain, g_hat
+from cas_qwm.wm_variables import a_p, a_i, t_, nlc, pm, alpha_0, alpha_2, betas, gain, g_hat
 from sympy.core.expr import Expr
 from sympy.core.singleton import S
 from sympy.core.symbol import Dummy
@@ -18,7 +18,7 @@ from sympy.core.traversal import bottom_up
 from sympy.functions.elementary.complexes import Abs
 from sympy.functions.elementary.exponential import exp
 
-from .parsing import WMEvalContext, coherent_alpha, mentions
+from .parsing import WMEvalContext, coherent_alpha, mentions, seed_amplitudes
 
 __all__ = ['t_to_g', 'compute_val_leading_order', 'apply_assertions', 'assertion_conflicts']
 
@@ -146,6 +146,10 @@ def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], t
                 raise ValueError('A degenerate seed requires multimode or degenerate '
                                  'single-mode processing')
             val = val.assert_mode_number().seeded_separate(seed_mode, seed_vac_c, observed=True)
+        # the amplitudes of the table (with their assumptions)
+        amps = {b: a for b, a in zip(betas, seed_amplitudes(ctx)) if a != b}
+        if amps:
+            val = val.apply(lambda e: e.xreplace(amps), on_npf=True)
 
     # with seeding in single-mode processing, the weak modes are in the seeded states
     weak_vac = not (seeding and single_mode)
