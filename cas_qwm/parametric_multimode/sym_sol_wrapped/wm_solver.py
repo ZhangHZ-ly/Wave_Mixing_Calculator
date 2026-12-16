@@ -339,6 +339,14 @@ class FWMSolver(WMSolver):
     def sol_orders(self, order) -> tuple:
         return tuple(w.order for w in self.get_sol(order))
 
+    def evolved_ops(self, order) -> tuple:
+        """get_sol(order) with the self-phase modulation of sol_expr (from order 0 on)."""
+        sol = self.get_sol(order)
+        if order < 0:
+            return sol
+        spm = WMWrapper(self.processor, {(None,): PF({_vpk: exp(-I * nlc * self.nd * t_)})})
+        return sol[0] @ spm, spm @ sol[1], spm @ sol[2]
+
     def sol_expr(self, mode: int, order):
         """
         Get the expression of the solution for the given mode and order; from order 0 on, it

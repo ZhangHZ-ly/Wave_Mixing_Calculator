@@ -24,7 +24,6 @@ from sympy.core.numbers import I
 from sympy.core.singleton import S
 from sympy.core.symbol import Dummy, Symbol
 from sympy.core.sympify import SympifyError, sympify
-from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.integers import ceiling
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
@@ -504,18 +503,6 @@ def validate_input_identifiers(expr_str: str, local_dict: dict):
                 )
 
 
-def get_evolved_sol(s: WMSolver, evolved_order: int) -> tuple:
-    """
-    Evolved (a_p, a_s, a_i) solution wrappers used for expression evaluation,
-    including the FWM self-phase modulation (see FWMSolver.sol_expr).
-    """
-    sol = s.get_sol(evolved_order)
-    if isinstance(s, FWMSolver) and evolved_order >= 0:
-        spm_w = WMWrapper(s.processor, {(None,): PF({((), ()): exp(-I * nlc * s.nd * t_)})})
-        sol = (sol[0] @ spm_w, spm_w @ sol[1], spm_w @ sol[2])
-    return sol
-
-
 PROCESS_LABELS = {'twm_dc': 'Down-conversion', 'twm_fc': 'State Transfer', 'fwm': 'Four-Wave Mixing'}
 
 
@@ -626,7 +613,7 @@ def build_context(
     # truncation order of functions / powers of inexact operator expressions
     func_order = max(evolved_order, func_order)
     p.func_order = func_order
-    sol = tuple(_sm(w) for w in get_evolved_sol(s, evolved_order))
+    sol = tuple(_sm(w) for w in getattr(s, 'evolved_ops', s.get_sol)(evolved_order))
 
     init_ops = ({k: _sm(w) for k, w in p.init_ops.items()} if degenerate else p.init_ops)
     # degenerate: the converted evolved operators and their adjoints, as (annihilation wrapper,

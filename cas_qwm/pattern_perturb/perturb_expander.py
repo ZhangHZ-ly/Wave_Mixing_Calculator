@@ -4,12 +4,17 @@ from sympy.core.add import Add
 from sympy.core.mul import Mul
 from sympy.core.power import Pow
 from sympy.functions.elementary.complexes import Abs, conjugate
-from sympy.core.function import FunctionClass, Function, Derivative, diff, Subs, UndefinedFunction
+from sympy.core.function import FunctionClass, Function, Derivative, diff, Subs, UndefinedFunction, _mexpand
 from sympy.core.relational import Relational
 from sympy.core.numbers import Integer
 from sympy.concrete.summations import Sum
 from sympy.integrals.integrals import Integral
 from sympy.core.symbol import Symbol, Dummy
+from sympy.core.sorting import default_sort_key
+from sympy.functions.combinatorial.numbers import bell
+from sympy.physics.quantum.boson import BosonOp
+from sympy.polys.polyerrors import PolynomialError
+from sympy.polys.polytools import Poly
 from sympy.core.sympify import sympify
 from sympy.physics.quantum.anticommutator import AntiCommutator
 from sympy.physics.quantum.commutator import Commutator
@@ -92,6 +97,30 @@ def R_coeff(l: int, k: int) -> int:
     if k <= 0 or l < k:
         return 0
     return k * R_coeff(l - 1, k) + (k + l - 1) * R_coeff(l - 1, k - 1)
+
+_eta = Dummy('eta')
+
+
+@lru_cache(maxsize=None)
+def _bernoulli_cumulants(r: int) -> tuple:
+    """Cumulants c_1..c_r of a Bernoulli variable of mean _eta: c_(j+1) = η(1 - η) dc_j/dη."""
+    cs = [_eta]
+    while len(cs) < r:
+        cs.append(_mexpand(_eta * (1 - _eta) * diff(cs[-1], _eta)))
+    return tuple(cs)
+
+
+@lru_cache(maxsize=None)
+def _thin_poly(m: int, k: int):
+    """B_(m,k)(0, c_2, c_3, ...): the N^k part of the m-th central moment of Binomial(N, η)."""
+    if m == 0:
+        return S.One if k == 0 else S.Zero
+    return _mexpand(bell(m, k, (S.Zero,) + _bernoulli_cumulants(m - k + 1)[1:]))
+
+
+def _thin_coeff(m: int, k: int, eta):
+    return _thin_poly(m, k).xreplace({_eta: eta})
+
 
 class DerivFactorCache:
     """
@@ -1012,6 +1041,101 @@ class PE:
             new_table[k] = Add(*(t[0] for t in self.cohr_avr(Add(*v), cohr_dict, n, **kwargs)))
         clean_table = {k: v for k, v in new_table.items() if v != 0}
         return PF(clean_table, new_npf) if (clean_table or new_npf != 0) else PF()
+
+    def loss_avr(self, expr, eta_dict: dict, n, **kwargs):
+        """
+        Yields the perturbative expansion terms, up to order n, of a number-operator expression
+        after loss on the given boson modes: every function f(N) of the number operator N of a
+        lossy mode becomes its average E[f(M)] over the binomial thinning M ~ Binomial(N, η).
+        The average is exact for expressions polynomial in N; N of a mode of negative order may
+        also enter non-polynomially, the average is then expanded in 1/N.
+
+        :param expr: Commutative number-operator expression.
+        :param eta_dict: Dict mapping mode identifier (or symbol) to its transmission η (order 0).
+        :param n: Perturbative order cutoff.
+        """
+        n = sympify(n)
+        eta = {sympify(getattr(k, 'name', k)): sympify(v) for k, v in eta_dict.items()}
+        Ns = sorted((b for b in sympify(expr).atoms(BosonNum) if b.name in eta), key=default_sort_key)
+        if not Ns:
+            yield from self.expand_expr(expr, n, **kwargs)
+            return
+        lo_base = self.leading_order(expr)[1]
+        if lo_base is S.Infinity or n - lo_base < 0:
+            return
+        rem = n - lo_base
+        xs = tuple(Dummy() for _ in Ns)
+        f = expr.xreplace(dict(zip(Ns, xs)))
+        f_c = f.xreplace({b: Dummy() for b in f.atoms(BosonNum)})  # commutative, for Poly
+        opts = []
+        for N, x in zip(Ns, xs):
+            w = -2 * self.assumptions.get(N.name, S.Zero)
+            if w > 0:
+                if not rem.is_finite:
+                    raise ValueError(f'Loss on {N.name}: a finite order is needed for the expansion in 1/{N}')
+                mk = [(0, 0, 0)] + [(l + k, k, l * w) for l in range(1, int(rem // w) + 1)
+                                    for k in range(1, l + 1)]
+            else:
+                try:
+                    d = Poly(f_c, x).degree()
+                except PolynomialError:
+                    raise ValueError(f'Loss on {N.name}: the expression is not polynomial in {N}') from None
+                mk = [(m, k, 0) for m in range(d + 1) for k in range(m // 2 + 1) if (m == 0) == (k == 0)]
+            opts.append([(m, _thin_coeff(m, k, eta[N.name]) * N ** k, cost) for m, k, cost in mk])
+        dfc = DerivFactorCache(f, xs)
+        center = {x: eta[N.name] * N for N, x in zip(Ns, xs)}
+
+        def rec(i, remaining, coeff, orders):
+            if i == len(Ns):
+                if (cat := coeff * dfc.get(tuple(orders))) != 0:
+                    yield from self.expand_expr(cat.xreplace(center), n, **kwargs)
+                return
+            for m, c, cost in opts[i]:
+                if cost <= remaining:
+                    orders.append(m)
+                    yield from rec(i + 1, remaining - cost, coeff * c, orders)
+                    orders.pop()
+
+        yield from rec(0, rem, S.One, [])
+
+    def loss_pf(self, p: PF, eta_dict: dict, n, **kwargs) -> PF:
+        """
+        A PatternForm object after loss on the given boson modes, each mixed with a vacuum mode at
+        a beam splitter of transmission η (a -> sqrt(η) a + sqrt(1 - η) v, the vacuum modes traced
+        out), expanded perturbatively up to order n: every pattern a^e or (a†)^e of a lossy mode
+        gains the factor η^(e/2), and the number-operator tails are averaged over the binomial
+        thinning of the photon numbers (see loss_avr).
+
+        :param p: Input PatternForm object.
+        :param eta_dict: Dict mapping mode identifier (or symbol) to its transmission η (order 0).
+        :param n: Perturbative order cutoff.
+        :return: PatternForm object in the same operators.
+        """
+        eta = {sympify(getattr(k, 'name', k)): sympify(v) for k, v in eta_dict.items()}
+        if p.npf != 0 and any(getattr(a, 'name', None) in eta
+                              for a in p.npf.atoms(BosonOp, BosonPat, BosonNum)):
+            raise ValueError('Loss on non-pattern-form (npf) terms is not supported')
+        new_table = {}
+        for (bs, fs), tail in p.table.items():
+            factor, shifted = S.One, []
+            for b in bs:
+                if b.name not in eta:
+                    continue
+                if len(b.exps) != 1:
+                    raise ValueError(f'Loss on {b.name}: the pattern {b} is not a single power')
+                factor *= eta[b.name] ** (b.exps[0] / Integer(2))
+                if b.left_base.is_annihilation:
+                    # a^e f(N) = g(N) a^e: the tail is averaged in normal order
+                    tail = NumShift(tail, -1, b).doit()
+                    shifted.append(b)
+            nb = Add(*(self.leading_order(b)[1] for b in bs + fs))
+            t = Add(*(term for term, _ in self.loss_avr(tail, eta, n - nb, **kwargs)))
+            for b in shifted:
+                t = NumShift(t, 1, b).doit()
+            if t != 0:
+                new_table[(bs, fs)] = factor * t
+        new_npf = Add(*(e[0] for e in self.expand_expr(p.npf, n, **kwargs)))
+        return PF(new_table, new_npf) if (new_table or new_npf != 0) else PF()
 
     def handle_order_limits(self, handle, n_args=1):
         """

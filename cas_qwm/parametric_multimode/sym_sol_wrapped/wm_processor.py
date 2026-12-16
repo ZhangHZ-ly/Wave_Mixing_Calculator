@@ -285,6 +285,18 @@ class WMProcessor:
             return bool(b0.is_annihilation)
         return bool(b0.is_annihilation) == bool(p)
 
+    def expand_subs(self, expr, subs: dict, order):
+        """
+        Perturbative expansion, up to `order`, of the commutative expression expr (e.g. a function
+        of number operators) with the objects that are keys of `subs` (number operators, multimode
+        number operators, symbols, ...) replaced by WMWrapper-convertible values. Returns a
+        WMWrapper. A value whose leading part is a scalar / number-operator expression may enter
+        any function of expr (expand_func_d about that part); the other values must enter
+        polynomially (sums, products, positive integer powers).
+        """
+        from .substitution import SubsExpander
+        return SubsExpander(self, subs).expand(sympify(expr), order)
+
     def expand_func_d(self, func, order, *ds, with_order=False):
         """
         Perturbatively expands func(*ds) of WMWrapper-convertible arguments up to `order`.

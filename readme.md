@@ -38,7 +38,7 @@ Calc/
 │   ├── op_pattern/          #   Layer 1: operator patterns (BosonPat, FermionPat, BosonNum, ...)
 │   ├── pattern_perturb/     #   Layer 2: pattern form (PF, pf) and perturbative expansion (PE)
 │   ├── parametric_multimode/#   Layer 3: multimode wave-mixing processors and solvers
-│   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers (fwm_sol_2.py: experimental FWM second order)
+│   │   ├── sym_sol_wrapped/ #     Multimode operators, WMProcessor, WMWrapper, TWM/FWM solvers, cascaded stages (fwm_sol_2.py: experimental FWM second order)
 │   │   ├── numeric/         #     Exact numerical evolution of given input states
 │   │   ├── grouped_evaluation.py # Values of expressions over parameter grids (plots)
 │   │   └── high_depletion/  #     Experimental, not continued: harmonic resummation of the TWM solutions at high pump depletion
@@ -58,7 +58,7 @@ Calc/
 │       ├── eval.py          #     Evaluation, saved expressions rebuilt from their inputs
 │       ├── results.py       #     Kept results, saved expressions, exponential form
 │       ├── transforms.py    #     Time / gain form, assertions (input states)
-│       ├── cascaded.py      #     Cascaded stages
+│       ├── cascaded.py      #     Cascaded stage of the tab (time symbol, phases)
 │       └── plots/           #     Plot Output: data.py (values, parameter roles, sections),
 │                            #     processing.py (figures, combined plots, styles, rendering)
 ├── static/                  # Front-end assets (style.css; optional local KaTeX)
@@ -283,7 +283,7 @@ Examples:
 - `dag(a_s)*a_s` — photon number of a single signal mode;
 - `a_s a_i` — two-mode correlation $\sum_\text{modes} a_1(t)a_2(t)$.
 
-**Cascaded system.** Tick *Cascaded system: time* to let the calculated expression evolve through a second, identical wave-mixing stage for a further time. The time box defaults to `t` (the same duration as the first stage); you can replace it with the name of a new or existing custom commutative symbol, e.g. `t_c`. The phase boxes $\varphi_0, \varphi_1, \varphi_2$ (default 0) give each input operator of the second stage a phase, $a_k \to e^{i\varphi_k} a_k(t_c)$; the multimode operators take the phases of their two fields. A phase is a real number (e.g. `pi/2`), a real custom symbol, or a new name (created as a real symbol; a name whose LaTeX is that of an existing symbol becomes another name of it). New names are added to the Tab 3 table before the calculation (Plot Output adds them again if they were deleted since). The boxes can be edited at any time, but they only take effect while the checkbox is ticked. An empty time box means `t`, an empty phase box 0.
+**Cascaded system.** Tick *Cascaded system: time* to let the calculated expression evolve through a second, identical wave-mixing stage for a further time $t_c$. Along the light path this stage comes first: the input operators of the expression (of the stage of time $t$) become the output operators of the stage of time $t_c$. The time box defaults to `t` (the same duration as the expression's stage); you can replace it with the name of a new or existing custom commutative symbol, e.g. `t_c`. The phase boxes $\varphi_0, \varphi_1, \varphi_2$ (default 0) give each field a phase between the stages, $a_k \to e^{i\varphi_k} a_k(t_c)$; the multimode operators take the phases of their two fields. A phase is a real number (e.g. `pi/2`), a real custom symbol, or a new name (created as a real symbol; a name whose LaTeX is that of an existing symbol becomes another name of it). New names are added to the Tab 3 table before the calculation (Plot Output adds them again if they were deleted since). The boxes can be edited at any time, but they only take effect while the checkbox is ticked. An empty time box means `t`, an empty phase box 0.
 
 #### Step 3 — Calculate and read the result
 
@@ -348,6 +348,32 @@ The actions below the result appear once it is shown. An expression has those of
 **Save Plot Object** keeps the shown plot, with its data (and the view of a surface), or the shown subplot in the plot-object table under a name, in the browser. Each object can be shown again, added to the subplot, renamed or deleted; clicking its row shows the details of its generation (main input, presets, seeding, expectation value and parameter values). **Show Subplot** displays the subplot: the added objects become vector images (surfaces at their saved view), placed on a grid whose figure size (in inches, as in matplotlib), rows, columns and cell spans can be set, with a gap between the cells, an optional figure title (`$...$` as LaTeX) and optional cell labels (a), (b), … above the cells. A subplot saved as an object can be added to another subplot. **Download SVG** saves the shown figure. **Show Subplot**, **Clear Subplot** and **Combine Selected** are above the table.
 
 **Combine Selected** draws the 2D plots selected in the table in one plot. They need at most one legend each and the same x parameter, range and legend values; their curves are told apart by the next unused legend dimension (color, or else line style / marker, which also limits their number), with the original plot titles as the legend entries. The plot title and the legend title are entered for the combination. Two plots can share a dual y axis; otherwise differing y-axis labels need a common one.
+
+#### Example — loss between the cascaded stages
+
+Tab 3 has no loss input. A loss between the stages, where each field $a_k$ meets a vacuum mode $v_k$ at a beam splitter of transmission $\eta_k$, $a_k \to \sqrt{\eta_k}\,a_k + \sqrt{1-\eta_k}\,v_k$, can be composed from results at order 0, where the evolution is linear in the weak fields:
+
+- **Weak fields, equal transmission $\eta$.** For an observable $O$ quadratic in the weak operators (photon numbers, correlations, quadrature variances; no linear terms), $\langle O\rangle = \eta\,\langle O\rangle_\text{cascaded} + (1-\eta)\,\langle O\rangle_\text{single}$, where the second term is the vacuum entering at the loss and evolving through the expression's stage alone. For down-conversion, phase matched, order 0:
+  1. enter `dag(a_s) a_s`, tick *Cascaded system* with the time `t_c`, calculate under the assertions coherent pump, vacuum signal and idler, and save the result as `Nc`;
+  2. untick *Cascaded system*, calculate under the same assertions and save the result as `Ns`;
+  3. add a custom symbol `eta` and calculate `eta*Nc + (1 - eta)*Ns`.
+- **Drive, transmission $\eta_0$.** At order 0 the drive enters the expression's stage only through its gain $g = \chi t\sqrt{\hat N}$ ($\hat N$ the drive number; three-wave mixing, phase matched), so its loss turns the time $t$ of that stage into $\sqrt{\eta_0}\,t$, while $t_c$ stays. In Plot Output, give `t` the value $\sqrt{\eta_0}$ times the stage length.
+- **General case** (different transmissions, any expression). Write the result of the expression's stage in normal order in its input operators, with the multimode sums split (e.g. $\sum(1+\hat N_1+\hat N_2) = n_m + \sum\hat N_1 + \sum\hat N_2$), and insert the beam-splitter relation: averaged over the vacuum modes, every normally ordered term containing a $v_k$ vanishes, so each term only gains $\eta_k^{(p_k+q_k)/2}$, where $p_k$ and $q_k$ are its numbers of creation and annihilation operators of the weak field $k$ (e.g. $\sum\hat N_1 \to \eta_1\sum\hat N_1$, $\sum a_1 a_2 \to \sqrt{\eta_1\eta_2}\sum a_1 a_2$; constants are unchanged). Enter the rescaled expression in the input operators (`a_1`, `a_2`, `MMN(a_s)`, `A`, ...), with the drive loss as above, and calculate it with the cascaded stage. For equal transmissions and a quadratic observable, this gives the first item.
+
+**Higher orders (`cas_qwm` API).** Beyond order 0, the functions of the drive number are not only rescaled but averaged over the binomial thinning of its photons. `PE.loss_pf` applies a loss to a pattern form at a given order, and `cascade` (in `cas_qwm.parametric_multimode`) evolves an expression through a preceding stage (see [Cascaded stages](cas_qwm_documentation.md#cascaded-stages--cascade)):
+
+```python
+from sympy import Symbol
+from cas_qwm import TWMSolver, WMWrapper
+from cas_qwm.parametric_multimode import cascade
+
+s, order = TWMSolver(dc=True), 1
+a = s.get_sol(order)                                  # a_0(t), a_1(t), a_2(t): the expression's stage
+w = (a[1].adjoint() * a[1]).assert_mode_number()      # photon number of one signal mode, in that stage's inputs
+eta = {f'a_{k}': Symbol(f'eta_{k}', positive=True) for k in range(3)}
+w = WMWrapper(s.processor, {k: s.pe.loss_pf(v, eta, order) for k, v in w.dict_repr.items()})
+res = cascade(w, s, order, t=Symbol('t_c', positive=True))   # loss, then a preceding stage of time t_c
+```
 
 ### The variable tables
 

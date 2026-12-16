@@ -24,7 +24,7 @@ All examples on this page were run with SymPy 1.14 from the repository root.
 - [Layer 2 — `cas_qwm.pattern_perturb`](#layer-2--cas_qwmpattern_perturb)
   - [`pf`](#pf--pattern_form) · [`PF`](#pf-class) · [`PE`](#pe--perturbative-expander) · [`perturb_rec`](#perturb_rec) · [`FockState`](#fockstate)
 - [Layer 3 — `cas_qwm.parametric_multimode`](#layer-3--cas_qwmparametric_multimode)
-  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--cas_qwmparametric_multimodegrouped_evaluation) · [High pump depletion](#high-pump-depletion--cas_qwmparametric_multimodehigh_depletion) · [FWM second order](#fwm-second-order-with-weak-field-kerr-terms--cas_qwmparametric_multimodesym_sol_wrappedfwm_sol_2)
+  - [Shared symbols](#shared-symbols) · [Multimode operators](#multimode-operators) · [`TWMSolver` / `FWMSolver`](#twmsolver--fwmsolver) · [`WMWrapper`](#wmwrapper) · [`WMProcessor`](#wmprocessor) · [Cascaded stages](#cascaded-stages--cascade) · [`dsolve_pm1` / `dsolve_pm2` / `p2s`](#differential-equation-helpers) · [Exact numerical evolution](#exact-numerical-evolution--cas_qwmparametric_multimodenumeric) · [Grouped evaluation](#grouped-evaluation--cas_qwmparametric_multimodegrouped_evaluation) · [High pump depletion](#high-pump-depletion--cas_qwmparametric_multimodehigh_depletion) · [FWM second order](#fwm-second-order-with-weak-field-kerr-terms--cas_qwmparametric_multimodesym_sol_wrappedfwm_sol_2)
 - [Two strong inputs — `cas_qwm.twm_dual_stimulated`](#two-strong-inputs--cas_qwmtwm_dual_stimulated)
   - [Method](#method) · [`TWMDualSolver`](#twmdualsolver) · [`exact_fock_apply`](#exact_fock_apply) · [Accuracy](#accuracy) · [Jacobi elliptic functions](#jacobi-elliptic-functions--cas_qwmjacobi) · [`dsolve_lame`](#elliptic-polynomial-algebra--cas_qwmjacobidsolve_lame) · [`elliptic_algebra`](#elliptic-pf-coefficients--cas_qwmjacobielliptic_algebra)
 - [OPO steady state — `cas_qwm.opo`](#opo-steady-state--cas_qwmopo)
@@ -297,6 +297,7 @@ Non-integer orders (e.g. `-1/2`) are allowed. Functions are expanded as multivar
 | `lo_pf(pf)` | Leading-order part of a `PF` and its order. |
 | `lo_order_pf(pf)` | Leading order of a `PF` only (`oo` if it vanishes), without expanding it. |
 | `cohr_avr(expr, cohr_dict, n)` / `cohr_pf(pf, cohr_dict, n)` | Expectation value under coherent states `{mode: alpha}`, expanded up to order `n`. |
+| `loss_avr(expr, eta_dict, n)` / `loss_pf(pf, eta_dict, n)` | Loss on the modes of `eta_dict` (`{mode: η}`, transmissions of order 0): each mode mixed with a vacuum mode at a beam splitter, $a \to \sqrt\eta\,a + \sqrt{1-\eta}\,v$, and the vacuum modes traced out, up to order `n`. `loss_pf` returns a `PF` in the same operators: a pattern $a^e$ or $a^{\dagger e}$ gains $\eta^{e/2}$, and a function $f(\hat N)$ becomes its average over $M \sim \text{Binomial}(\hat N, \eta)$ (`loss_avr` yields the `(term, order)` pairs of a number-operator expression). The average is exact for polynomials in $\hat N$; other functions need a mode of negative order and are expanded in $1/\hat N$. Non-pattern-form terms (`npf`) of a lossy mode are not supported. |
 | `update(orders, clear=False)` | Add / change orders of symbols or modes (an order of 0 removes the entry); `clear=True` first drops all previous orders. Registered types are kept. |
 | `assumptions` | Plain `dict` of orders. Its keys and values are sympified (by `PE(assumptions)` and `update`), so store the entries as SymPy objects, e.g. `Symbol('a_1')` for a mode, or strings SymPy converts to them (`'a_1'`); attributes of other objects are not supported. `update` also accepts boson operators / patterns: their mode gets the order per unit of total exponent. |
 | `register(type, category, ...)` | Teach the expander the order rule of a new expression type (`'c'` constant, `'s'` symbol, `'p'` pattern). |
@@ -424,6 +425,7 @@ The strong field is of order $-1$, the weak fields of order $0$, and $\chi$ of o
 |---|---|
 | `get_sol(order)` | `(a_0(t), a_1(t), a_2(t))` as `WMWrapper`s accurate up to `order` (solved on demand and cached, so a high order takes a while the first time). FWM provides orders $-1$ to $1$; a higher order gives the order-$1$ solution. |
 | `sol_expr(mode, order)` | The SymPy expression of mode `0`, `1` or `2`, with its phase factors (mismatch; for FWM the self-phase modulation of the pump, which `get_sol` leaves out). |
+| `evolved_ops(order)` | `FWMSolver` only: `get_sol(order)` with the self-phase modulation of `sol_expr` (from order 0 on). |
 | `hamiltonian` | The Hamiltonian as a `WMWrapper` (see `WMWrapper.bch`): $\chi(d^\dagger A + d A^\dagger) + \tfrac{\Delta k}{2}\sum(1 + \hat N_1 + \hat N_2)$ for TWM ($d$ the driving field, $A = \sum a_1 a_2$ or $\sum a_0 a_1^\dagger$); for FWM $\chi\left[\tfrac12 \hat N_0(\hat N_0 + 1) + 2\hat N_0\sum(1 + \hat N_1 + \hat N_2) + a_0^{\dagger 2} A + a_0^2 A^\dagger\right] - \tfrac{\Delta k}{2}\sum(1 + \hat N_1 + \hat N_2)$. |
 | `processor` | The underlying `WMProcessor`; `processor.init_ops` holds the input operators at $t = 0$. |
 
@@ -530,6 +532,7 @@ Base processor shared by the solvers and wrappers of one process: it stores the 
 | `pe` | The processor's `PE`; orders set by `pe.update` persist. Inside a `pe_scope`, a copy of it for that scope. |
 | `func_order` | Truncation order of functions / non-integer powers of inexact `WMWrapper` expressions (default `1`; per `pe_scope` inside one). |
 | `expand_func_d(func, order, *ds, with_order=False)` | Perturbative expansion of `func(*ds)` with `WMWrapper` arguments (without arguments, of the constant `func()` by `PE.expand_expr`), accurate to $\min(\text{order},\ l_f + \min_j(o_j - l_j))$ with $l_f$ the leading order of `func` and $o_j, l_j$ the accuracy and leading orders of the inexact arguments. |
+| `expand_subs(expr, subs, order)` | Perturbative expansion, up to `order`, of a commutative expression (e.g. a function of number operators) with the objects that are keys of `subs` (number operators, multimode number operators, symbols) replaced by `WMWrapper`-convertible values; returns a `WMWrapper`. A value whose leading part is a scalar / number-operator expression may enter any function (expanded by `expand_func_d`); the other values must enter polynomially. |
 | `p2s(expr, xs=(t_,), simp=None)` | Product-to-sum transformation of hyperbolic (dc) or trigonometric (fc) functions of time, grouping terms by time dependence. |
 | `d_add(*ws)` | Sum of several wrappers, accurate to the lowest order of its terms (vanishing terms included). |
 | `d_mul(d0, d1, d2, mid=None, sc=False, order=S.Infinity)` | Accumulates the products of two `{tuple: PF}` dicts (with an optional middle operator `mid`) into `d0`; with a finite `order`, pairs whose leading orders already exceed it are skipped and every product is truncated there. |
@@ -560,6 +563,33 @@ The module-level function `vac_pf(p, vac_mode)` evaluates the vacuum projection 
 >>> vac_pf(pf((BosonNum('a_1') + 1)**2, as_dict=None), 'a_1').expr()
 1
 ```
+
+### Cascaded stages — `cascade`
+
+```python
+from cas_qwm.parametric_multimode import cascade
+cascade(w, sol, order, t=None, cache=None)
+```
+
+Evolves the `WMWrapper` `w` of a stage through a preceding stage: every input-operator object of `w` (the single-mode operators $a_0, a_1, a_2$ and the number operators of the coefficients, the multimode canonical and number operators) is replaced by its evolved counterpart at the end of the preceding stage. Returns a `WMWrapper` in the input operators of the preceding stage, accurate up to the absolute order `order`.
+
+| Argument | Description |
+|---|---|
+| `sol` | The preceding stage: a `TWMSolver` (its `get_sol`) or `FWMSolver` (its `evolved_ops`) of the processor of `w`, or a callable taking a solution order and returning the evolved annihilation operators `(a_0, a_1, a_2)` as `WMWrapper`s accurate to it (e.g. a solution with phase factors). |
+| `t` | Duration of the preceding stage: replaces `t_` in its evolved operators (default `t_`, the duration of the stage of `w`). |
+| `cache` | `dict` kept by the caller to reuse the evolved operators and their products across calls with the same `sol`. |
+
+`TWMDualSolver` stages are not supported.
+
+```python
+>>> from sympy import Symbol
+>>> s = TWMSolver(dc=True)
+>>> a1 = s.get_sol(0)[1]
+>>> cascade(a1, s, 0, t=Symbol('t_2', positive=True)).expr      # a stage of t_2, then of t: a_1(t + t_2)
+(cosh(_t*χ*sqrt(N_(a_0)))*cosh(t_2*χ*sqrt(N_(a_0))) + sqrt(N_(a_0))*sinh(_t*χ*sqrt(N_(a_0)))*sinh(t_2*χ*sqrt(N_(a_0)))*N_(a_0)**(-1/2))*a_1 + a_0*(-I*cosh(_t*χ*sqrt(N_(a_0)))*N_(a_0)**(-1/2)*sinh(t_2*χ*sqrt(N_(a_0))) - I*N_(a_0)**(-1/2)*sinh(_t*χ*sqrt(N_(a_0)))*cosh(t_2*χ*sqrt(N_(a_0))))*Dagger(a_2)
+```
+
+A loss between the stages can be applied to `w` before, by `PE.loss_pf` on its pattern forms (see the [readme example](readme.md#example--loss-between-the-cascaded-stages)).
 
 ### Differential-equation helpers
 
@@ -703,7 +733,7 @@ Experimental, not developed further: down-conversion with $\Delta k = 0$ of a dr
 | `passage_moments(m, K, n_m=1, correction=False)` | Exact moments $[E_m[X^k]]_{k=0..K}$ (`Fraction`s) of the seed $X = e^{2u}$ of passage $m$ ($m = 0$: first depletion, $X\sim\Gamma(n_m,1)$, $E_0[X^k] = (n_m)_k$; $m = 1$: first return, $E_1[X] = n_m(n_m^2-n_m+2)$; …). Alone, passage $m$ gives $n_m\langle N_1\rangle \simeq N_0\sum_k 4(-1)^{k-1}k\,E_m[X^k]\,e^{2ks_m}$, $s_m = g - \tfrac{2m+1}{2}\ln(16N_0)$ (asymptotic; growth $(k!)^{2m+1}$). `correction=True`: the coefficients $\delta_k$ of the first correction $E_m[X^k] + \delta_k/N$ for a drive of $N$ photons (to be used with $N_{\rm W}$ and the clock of `passage_number`). No loss. |
 | `passage_density(m, n_m=1)` | `(u, rho)`: the delay density $\rho_m(u) = |h_m(u)|^2$ of passage $m$ on a grid, with $\hat h_m(t) \propto 2^{-(2m+1)it/2}\,\Gamma(\tfrac{n_m-it}{2})^{m+1}/\Gamma(\tfrac{n_m+it}{2})^m$. No loss. |
 | `passage_number(g, n0, n_m=1, drive='fock', passages=3, nodes=24)` | $\langle N_1\rangle$ per weak mode through the first `passages` depletion / return passages (no loss, vacuum weak fields): $n_m\langle N_1\rangle = N_{\rm W}\sum_m\int\rho_m(u)\,\mathrm{sech}^2(s_m+u)\,du - n_m/2 + \tfrac{n_m}{4}e^{-2g_{\rm W}}$ with the first correction of each $\rho_m$ (the last term is the time mirror of the first passage), $g_{\rm W} = g\sqrt{N_{\rm W}/N}$, $s_m = g_{\rm W} - \tfrac{2m+1}{2}\ln(16N_{\rm W})$, $N_{\rm W} = N + \tfrac{n_m+1}{2}$ for a drive of $N$ photons. `g` scalar or array. Interference between passages is left out; against the exact evolution (Fock drive, per mode) the error is $\le 10^{-3}$ photons in the first passage and $\le 0.05$ photons through passage $m = 3$ for $n_m \ge 2$, but grows from $m = 1$ on for $n_m = 1$ ($0.14$, $1.6$, $20$ photons for $m = 1, 2, 3$); with `drive='coherent'` (Poisson average over the drive photon number, each sector with its own clock) adjacent passages do not interfere and the error stays $\le 0.003$ photons ($n_m = 1$, $N_0 = 400$). |
-| `spectral_number(g, n0, n_m=1, drive='fock', nodes=24)` | $\langle N_1\rangle$ per weak mode for all passages, interference included (no loss, vacuum weak fields), from the spectral form of the drive chain: $n_m\langle N_1\rangle = \sum_{k,l}Q_{kl}\cos[(E_k-E_l)g]$, $E = t\sqrt{N_{\rm W}/N_0}$, levels $\Theta(t_k) = t_k\ln(8N_{\rm W}) - 2\arg\Gamma(\tfrac{n_m+it_k}{2}) = \pi(2k + N\bmod 2)$, $Q_{kl} = (-1)^{k-l}N_{\rm W}\,S(t_k-t_l)\sqrt{W_kW_l/\Theta'_k\Theta'_l} - \delta_{kl}W_k\,n_m/2$, $S(x) = \pi x/\sinh(\pi x/2)$, $W = \tfrac{2\pi}{\Theta'}\,\tfrac{2^{n_m-2}}{\pi\Gamma(n_m)}|\Gamma(\tfrac{n_m+it}{2})|^2e^{(n_m-t^2)/4N}$. `g` scalar or array. Error $O(1/N)$ photons at any $g$ (exact chain, five passages: $3\times10^{-4}$ photons at $N = 1600$, $0.004$ at $N = 401$); milliseconds. `drive='coherent'`: Poisson average (Gauss–Charlier, `nodes` nodes) over both drive parities ($0.002$ photons at $N_0 = 400$). || `echo_dark_port(g, n0, n_m=1)` | Layer $0$ of the dark-port signal $\langle\sum_j N_{1j}\rangle/\delta^2$ of two stages sharing the drive with equal gains $g$ and signal phase $\pi+\delta$ between them ($\delta\ll1$, no loss). |
+| `spectral_number(g, n0, n_m=1, drive='fock', nodes=24)` | $\langle N_1\rangle$ per weak mode for all passages, interference included (no loss, vacuum weak fields), from the spectral form of the drive chain: $n_m\langle N_1\rangle = \sum_{k,l}Q_{kl}\cos[(E_k-E_l)g]$, $E = t\sqrt{N_{\rm W}/N_0}$, levels, to leading order, $\Theta(t_k) = t_k\ln(8N_{\rm W}) - 2\arg\Gamma(\tfrac{n_m+it_k}{2}) = \pi(2k + N\bmod 2)$, $Q_{kl} = (-1)^{k-l}N_{\rm W}\,S(t_k-t_l)\sqrt{W_kW_l/\Theta'_k\Theta'_l} - \delta_{kl}W_k\,n_m/2$, $S(x) = \pi x/\sinh(\pi x/2)$, $W = \tfrac{2\pi}{\Theta'}\,\tfrac{2^{n_m-2}}{\pi\Gamma(n_m)}|\Gamma(\tfrac{n_m+it}{2})|^2e^{(n_m-t^2)/4N}$; levels and weights include their corrections of order $1/N^2$. `g` scalar or array. Error $O(1/N)$ photons, not growing with $g$ (exact chain: $1\times10^{-4}$ photons at $N = 1600$, $5\times10^{-4}$ at $N = 401$); milliseconds. `drive='coherent'`: Poisson average (Gauss–Charlier, `nodes` nodes) over both drive parities ($5\times10^{-4}$ photons at $N_0 = 400$). || `echo_dark_port(g, n0, n_m=1)` | Layer $0$ of the dark-port signal $\langle\sum_j N_{1j}\rangle/\delta^2$ of two stages sharing the drive with equal gains $g$ and signal phase $\pi+\delta$ between them ($\delta\ll1$, no loss). |
 | `echo_fisher(g, n0, n_m=1)` | Layer $0$ of the quantum Fisher information of $\delta$ in the same scheme, $4\,\mathrm{Var}\,\hat N_1(g)$. |
 
 In closed form, with $E = e^g$, $(\,\cdot\,, c_1, c_2)$ = `coeffs(0)`, $\hat C = \sum c_1^\dagger c_1$ and $z = E^2 \hat C / (4 N_0)$, layer $0$ is
