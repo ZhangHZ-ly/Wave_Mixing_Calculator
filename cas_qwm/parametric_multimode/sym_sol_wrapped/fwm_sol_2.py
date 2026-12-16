@@ -36,7 +36,12 @@ __all__ = ['MultimodeNumProd', 'FWMSolver2']
 
 
 class MultimodeNumProd(HermitianOperator):
-    """Pair-local sum Σ_modes N_1^p N_2^q of the two weak modes of every pair."""
+    """
+    Pair-local sum Σ_modes N_1^p N_2^q of the two weak modes of every pair.
+
+    The NumShift behavior of this operator is not yet defined,
+    but in the truncation circumstance this can be neglected.
+    """
 
     def __new__(cls, name1, name2, p=1, q=1):
         return HermitianOperator.__new__(cls, sympify(name1), sympify(name2), sympify(p), sympify(q))
