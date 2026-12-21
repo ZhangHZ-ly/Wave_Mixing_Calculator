@@ -37,26 +37,32 @@ window.addEventListener('error', function(e) {
 
 <div class="container">
   <header class="app-header">
-    <h1><img class="app-icon" src="/static/favicon.svg" alt="">Quantum Operator Algebra Calculator</h1>
-    <p>Heisenberg evolution of wave-mixing processes & operator algebra calculation platform</p>
+    <div>
+      <h1><img class="app-icon" src="/static/favicon.svg" alt="">Quantum Operator Algebra Calculator</h1>
+      <p>Heisenberg evolution of wave-mixing processes & operator algebra calculation platform</p>
+    </div>
+    <div class="help-btns">
+      <button class="btn btn-secondary help-btn" onclick="openHelp('intro')">Introduction</button>
+      <button class="btn btn-secondary help-btn" onclick="openHelp('guide')">Tab Guidance</button>
+    </div>
   </header>
 
   <!-- Browser-style Tab Bar -->
   <div class="tab-bar">
-    <button class="tab-btn active" onclick="switchTab('tab-single')">Single Mode</button>
+    <button class="tab-btn" onclick="switchTab('tab-single')">Single Mode</button>
     <button class="tab-btn" onclick="switchTab('tab-pf')">Quantum Expression</button>
-    <button class="tab-btn" onclick="switchTab('tab-wm')">WM Evolution</button>
+    <button class="tab-btn active" onclick="switchTab('tab-wm')">WM Evolution</button>
   </div>
 
   <!-- TAB 1: Single Mode Calculation -->
-  <div id="tab-single" class="panel active">
+  <div id="tab-single" class="panel">
     <div class="card">
       <div class="card-title">
         <span>Single-Mode Operator Reordering</span>
       </div>
       <div class="form-grid">
         <div class="form-group">
-          <label for="sm-type">Particle Type</label>
+          <label for="sm-type">Mode Type</label>
           <select id="sm-type" onchange="onModeTypeChange()">
             <option value="boson">Boson</option>
             <option value="fermion">Fermion</option>
@@ -91,11 +97,8 @@ window.addEventListener('error', function(e) {
         <button id="sm-btn-pf" class="btn btn-primary" onclick="runSingleMode('patform')">
           Rewrite to PatForm
         </button>
-        <button class="btn btn-success" onclick="runSingleMode('normal_order')">
+        <button class="btn btn-accent" onclick="runSingleMode('normal_order')">
           Normal Order
-        </button>
-        <button class="btn btn-accent" onclick="openSaveAnswerModal('tab1')">
-          Import to Tab 2 as PF
         </button>
       </div>
 
@@ -115,9 +118,14 @@ window.addEventListener('error', function(e) {
             <span style="font-size: 0.875rem; color: var(--text-secondary); margin-right: 0.5rem;">Is Hermitian:</span>
             <span id="sm-hermitian-badge" class="badge badge-gray">Not computed</span>
           </div>
-          <button class="btn btn-secondary btn-sm" onclick="copyLatex(currentSingleModeLatex)">
-            Copy LaTeX
-          </button>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm" onclick="copyLatex(currentSingleMode.latex)">
+              Copy LaTeX
+            </button>
+            <button class="btn btn-success btn-sm" onclick="openSaveAnswerModal('tab1')">
+              Import to Tab 2 as PF
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -141,7 +149,6 @@ window.addEventListener('error', function(e) {
           </div>
         </div>
         <textarea id="pf-input" rows="3" placeholder="e.g. (x*a + dag(a))**2 or Pat(a, 1, 2) + Pat(c, 1, 1) or saved PF variables like H" style="font-family: monospace; font-size: 1rem;">(x*a + dag(a))**2</textarea>
-        <span class="form-tip">Shortcuts: <code>dag(a)</code> denotes \(a^\dagger\), <code>N_(a)</code> denotes number operator \(N_a\), <code>Pat(op, exps...)</code> or <code>pattern(...)</code> / <code>BP</code> / <code>FP</code> for pattern forms.</span>
         <span class="form-tip"><b>Expand output:</b> Multiplies out products and integer powers in the number-operator coefficients, so that cancelling terms vanish.</span>
       </div>
 
@@ -161,7 +168,6 @@ window.addEventListener('error', function(e) {
       <div class="output-box">
         <div class="output-header">
           <span>PF Result</span>
-          <span id="pf-mode-tag" class="badge badge-gray">_ind method</span>
         </div>
         <div id="pf-output" class="output-content">
           <span style="color: var(--text-secondary); font-size: 0.95rem;">Click a calculation button above...</span>
@@ -199,7 +205,7 @@ window.addEventListener('error', function(e) {
     <!-- Defined Expressions -->
     <div class="card">
       <div class="card-title">
-        <span>Defined Expressions</span>
+        <span class="ins-title" title="Click for instructions" onclick="openHelp('ins', 'ins-tables')">Defined Expressions</span>
         <div class="btn-group">
           <button class="btn btn-secondary btn-sm" onclick="resetTableDefaults('tab2')">
             Reset Defaults
@@ -223,7 +229,7 @@ window.addEventListener('error', function(e) {
           <thead>
             <tr>
               <th style="width: 160px;" class="col-center">Type</th>
-              <th style="width: 200px;">Identifier (Code)</th>
+              <th style="width: 200px;">Identifier</th>
               <th style="width: 200px;">Display Text (LaTeX)</th>
               <th>Notes</th>
               <th style="width: 130px;" class="col-center">Actions</th>
@@ -241,11 +247,11 @@ window.addEventListener('error', function(e) {
   </div>
 
   <!-- TAB 3: Wave Mixing (WM) Evolution -->
-  <div id="tab-wm" class="panel">
+  <div id="tab-wm" class="panel active">
     <!-- Preset Configuration Card -->
     <div class="card">
       <div class="card-title">
-        <span>Process Presets (Configure Before Expression Evaluation)</span>
+        <span>Process Presets</span>
       </div>
       <div class="form-grid">
         <div class="form-group">
@@ -281,31 +287,31 @@ window.addEventListener('error', function(e) {
     <!-- WM Expression Input & Processing -->
     <div class="card">
       <div class="card-title">
-        <span>Wave Mixing (WM) Evolution Operator Calculation</span>
+        <span>Wave-Mixing Evolution Calculation</span>
       </div>
       <div class="form-group">
         <div class="wm-input-header">
           <label for="wm-input">WM Expression Input</label>
           <div class="wm-input-options">
-            <span class="wm-option" title="Evolve the result for a further time in a cascaded identical stage, each input operator a_k entering it with a phase: a_k → exp(i φ_k) a_k(t_c). The multimode operators take the phases of their two fields (the same for all modes).">
+            <span class="wm-option" title="Evolve the result for a further time in a cascaded identical stage, each input operator entering it with a phase.">
               <label class="checkbox-label wm-option-label">
                 <input type="checkbox" id="wm-cascade" onchange="onWmCascadeToggle()">
-                Cascaded system: time
-              </label>
-              <input type="text" id="wm-cascade-symbol" class="wm-cascade-input" maxlength="32" value="t" placeholder="t" spellcheck="false" autocomplete="off" title="Further evolution time: 't', a custom commutative symbol, or a new name (created as a nonnegative symbol). Takes effect only when the cascaded system is ticked." oninput="onWmCascadeSymbolInput()">
+                Cascaded system
+              </label><span class="wm-option-text wm-cascade-colon">: time</span>
+              <input type="text" id="wm-cascade-symbol" class="wm-cascade-input" maxlength="32" value="t" placeholder="t" spellcheck="false" autocomplete="off" title="Further evolution time: 't', a custom commutative symbol, or a new name (created as a nonnegative symbol)." oninput="onWmCascadeSymbolInput()">
               <span class="wm-phase"><span class="wm-option-text">φ<sub>0</sub> =</span>
-                <input type="text" id="wm-cascade-phi-0" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Phase of a_0 (real): a number such as pi/2, a real custom symbol, or a new name (created as a real symbol)" oninput="onWmCascadeSymbolInput(this)"></span>
+                <input type="text" id="wm-cascade-phi-0" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Pump phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
               <span class="wm-phase"><span class="wm-option-text">φ<sub>1</sub> =</span>
-                <input type="text" id="wm-cascade-phi-1" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Phase of a_1 (real): a number such as pi/2, a real custom symbol, or a new name (created as a real symbol)" oninput="onWmCascadeSymbolInput(this)"></span>
+                <input type="text" id="wm-cascade-phi-1" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Signal phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
               <span class="wm-phase"><span class="wm-option-text">φ<sub>2</sub> =</span>
-                <input type="text" id="wm-cascade-phi-2" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Phase of a_2 (real): a number such as pi/2, a real custom symbol, or a new name (created as a real symbol)" oninput="onWmCascadeSymbolInput(this)"></span>
+                <input type="text" id="wm-cascade-phi-2" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Idler phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
             </span>
-            <span class="wm-option" title="Replace multimode operators with single-mode operators (n_m = 1) and unify into PF. In down-conversion, the degenerate option merges signal and idler into one mode a_1 (H = χ(a_0† a_1² + h.c.)/2, n_m = 1/2).">
+            <span class="wm-option" title="Replace multimode operators with single-mode operators.">
               <label class="checkbox-label wm-option-label">
                 <input type="checkbox" id="wm-single-mode" onchange="onWmPresetChange()">
                 Single-mode
               </label>
-              <select id="wm-sm-degeneracy" class="wm-option-select" title="Degenerate (signal = idler) or non-degenerate single-mode processing; down-conversion only. Takes effect only when single-mode processing is ticked." onchange="onWmPresetChange()">
+              <select id="wm-sm-degeneracy" class="wm-option-select" title="Degenerate (signal = idler, down-conversion only) or non-degenerate single-mode processing." onchange="onWmPresetChange()">
                 <option value="nondegenerate" selected>non-degenerate</option>
                 <option value="degenerate">degenerate</option>
               </select>
@@ -314,7 +320,6 @@ window.addEventListener('error', function(e) {
           </div>
         </div>
         <textarea id="wm-input" rows="3" placeholder="e.g. dag(a_p) a_p - N_(a_p) or a_s dag(a_s) + dag(a_i) a_i or a_s a_i" style="font-family: monospace; font-size: 1rem;">dag(a_p) a_p - N_(a_p)</textarea>
-        <span class="form-tip">Shortcuts: space or <code>@</code> for multimode multiplication, <code>*</code> for single-mode multiplication, <code>dag(op)</code> for adjoint \((\dots)^\dagger\), <code>a_0, a_1, a_2</code> for initial (\(t=0\)) operators, <code>N_(…)</code> for initial number operator, <code>t</code> for time, <code>g</code> for parametric gain.</span>
       </div>
 
       <div class="btn-group" style="margin-top: 1rem;">
@@ -368,13 +373,13 @@ window.addEventListener('error', function(e) {
     <div class="subtab-panel active" id="wm-sub-defined">
       <div class="card">
         <div class="card-title">
-          <span>Defined Expressions</span>
+          <span class="ins-title" title="Click for instructions" onclick="openHelp('ins', 'ins-tables')">Defined Expressions</span>
           <div class="btn-group">
             <button class="btn btn-secondary btn-sm" onclick="resetTableDefaults('tab3')">
               Reset Defaults
             </button>
-            <button class="btn btn-secondary btn-sm" onclick="restoreBaseOperators('tab3')">
-              Restore Base Solutions
+            <button class="btn btn-secondary btn-sm" onclick="openPresetModal()">
+              Preset Variables
             </button>
             <div class="dropdown" id="addWmDropdown">
               <button class="btn btn-primary btn-sm" onclick="toggleDropdown('addWmDropdown')">
@@ -395,7 +400,7 @@ window.addEventListener('error', function(e) {
             <thead>
               <tr>
                 <th style="width: 160px;" class="col-center">Type</th>
-                <th style="width: 200px;">Identifier (Code)</th>
+                <th style="width: 200px;">Identifier</th>
                 <th style="width: 200px;">Display Text (LaTeX)</th>
                 <th>Notes</th>
                 <th style="width: 130px;" class="col-center">Actions</th>
@@ -416,7 +421,7 @@ window.addEventListener('error', function(e) {
     <div class="subtab-panel" id="wm-sub-assertions">
       <div class="card">
         <div class="card-title">
-          <span>Input State Assertions (at \(t = 0\))</span>
+          <span class="ins-title" title="Click for instructions" onclick="openHelp('ins', 'ins-assert')">Input State Assertions (at \(t = 0\))</span>
         </div>
         <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: 1.25rem;">
           Specify quantum state assertions for input fields to calculate the output expression (at time \(t\)). You may select any combination of the conditions below.
@@ -498,10 +503,10 @@ window.addEventListener('error', function(e) {
     <div class="subtab-panel" id="wm-sub-plot">
       <div class="card">
         <div class="card-title">
-          <span>Plot Output</span>
+          <span class="ins-title" title="Click for instructions" onclick="openHelp('ins', 'ins-plot')">Output Plot / Evaluation</span>
         </div>
         <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: 1rem;">
-        Calculate an expression in the main area first: Plot Output uses the last calculation. The plot asserts coherent drive and vacuum multimode field at the input.
+        Calculate an expression in the main area first: the plot uses the last calculation. The plot asserts coherent drive and vacuum multimode field at the input.
         </p>
         <div id="plot-source" class="plot-source"></div>
         <div id="plot-seed-slot"></div>
@@ -626,6 +631,33 @@ window.addEventListener('error', function(e) {
 
 <!-- Right Click Context Menu -->
 <div id="contextMenu" class="context-menu"></div>
+
+<!-- Preset Variables of Tab 3 (before the edit modals, which open above it) -->
+<div id="presetModal" class="modal-overlay">
+  <div class="modal preset-modal">
+    <div class="modal-header">
+      <span>Preset Variables</span>
+      <button class="modal-close-btn" onclick="closeModal('presetModal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <table class="custom-table preset-table">
+        <thead>
+          <tr>
+            <th style="width: 150px;">Identifier</th>
+            <th style="width: 150px;">Display Text (LaTeX)</th>
+            <th>Notes</th>
+            <th style="width: 190px;" class="col-center">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="presetTableBody"></tbody>
+      </table>
+    </div>
+    <div class="modal-footer preset-footer">
+      <button class="btn btn-secondary btn-sm" onclick="restoreDefaultNames()" title="Give every preset variable its default identifier, taking it from any other entry">Restore Default Names</button>
+      <button class="btn btn-secondary btn-sm" onclick="closeModal('presetModal')">Close</button>
+    </div>
+  </div>
+</div>
 
 <!-- Modal 1: Commutative Symbol Modal -->
 <div id="symbolModal" class="modal-overlay">
@@ -916,45 +948,16 @@ window.addEventListener('error', function(e) {
   </div>
 </div>
 
-<!-- Modal 7: Restore Base Operator / Built-in Parameter Name Conflict Modal -->
-<div id="restoreConflictModal" class="modal-overlay">
-  <div class="modal" style="max-width: 520px;">
+<!-- Introduction, Tab Guidance and Instructions (content from static/help.html) -->
+<div id="helpModal" class="modal-overlay">
+  <div class="modal help-modal">
     <div class="modal-header">
-      <span id="restore-conflict-title" style="color: var(--primary); font-weight: 700;">Base Operator Restore Conflict</span>
-      <button class="modal-close-btn" onclick="resolveRestoreConflict('cancel')">&times;</button>
+      <span id="help-title"></span>
+      <button class="modal-close-btn" onclick="closeModal('helpModal')">&times;</button>
     </div>
     <div class="modal-body">
-      <p style="margin-bottom: 0.75rem; font-size: 0.95rem; color: var(--text-primary);">
-        Cannot restore <span id="restore-conflict-entity-type">base operator</span> <strong id="restore-conflict-op-name" style="color: var(--primary);"></strong> because the name is currently occupied by an existing variable:
-      </p>
-      <div id="restore-conflict-item-details" style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: 6px; padding: 0.75rem; margin-bottom: 1rem; font-size: 0.88rem; line-height: 1.6;"></div>
-      
-      <div style="margin-bottom: 1.25rem; background: #fff; border: 1px solid var(--border-color); border-radius: 6px; padding: 0.85rem;">
-        <label for="restore-conflict-new-name" style="font-weight: 600; font-size: 0.9rem; display: block; margin-bottom: 0.4rem;">
-          Option 1: Rename the existing variable
-        </label>
-        <p style="font-size: 0.83rem; color: var(--text-secondary); margin-bottom: 0.5rem; line-height: 1.4;">
-          Keep the variable and its definition under a new identifier name:
-        </p>
-        <div style="display: flex; gap: 0.5rem; align-items: center;">
-          <input type="text" id="restore-conflict-new-name" class="form-control" style="flex: 1; padding: 0.4rem 0.6rem; font-size: 0.9rem;" placeholder="e.g. a_p_saved" onkeydown="if(event.key === 'Enter') handleRestoreRenameClick()" />
-          <button class="btn btn-primary btn-sm" onclick="handleRestoreRenameClick()">Rename & Restore</button>
-        </div>
-        <div id="restore-conflict-error" style="color: var(--danger); font-size: 0.82rem; margin-top: 0.35rem; display: none;"></div>
-      </div>
-      
-      <div style="background: #fff; border: 1px solid #fee2e2; border-radius: 6px; padding: 0.85rem;">
-        <label style="font-weight: 600; font-size: 0.9rem; display: block; margin-bottom: 0.35rem; color: #b91c1c;">
-          Option 2: Delete the existing variable
-        </label>
-        <p style="font-size: 0.83rem; color: var(--text-secondary); margin-bottom: 0.5rem; line-height: 1.4;">
-          Permanently remove this conflicting variable so the item can take its original name.
-        </p>
-        <button class="btn btn-secondary btn-sm" style="color: var(--danger); border-color: #fca5a5; background: #fef2f2;" onclick="resolveRestoreConflict('delete')">Delete Conflicting Variable & Restore</button>
-      </div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn btn-secondary btn-sm" onclick="resolveRestoreConflict('cancel')">Cancel</button>
+      <div id="help-tabs" class="help-tabs"></div>
+      <div id="help-body" class="help-body help-content"></div>
     </div>
   </div>
 </div>

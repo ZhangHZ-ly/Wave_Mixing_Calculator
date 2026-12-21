@@ -16,11 +16,9 @@ function onModeTypeChange() {
 
 async function runSingleMode(action) {
   const output = document.getElementById('sm-output');
-  const hermBadge = document.getElementById('sm-hermitian-badge');
   const actionTag = document.getElementById('sm-action-tag');
   const noteEl = document.getElementById('sm-notation-note');
-  output.classList.remove('error');
-  output.innerHTML = '<span style="color: var(--text-secondary);">Calculating...</span>';
+  showOutputNote(output, 'Calculating...');
   if (noteEl) noteEl.style.display = 'none';
 
   const type = document.getElementById('sm-type').value;
@@ -38,9 +36,8 @@ async function runSingleMode(action) {
   try {
     const data = await postJson('/api/single_mode', { type, name, first_op: firstOp, exponents, action }, 'Calculation error');
 
-    currentSingleModeLatex = data.latex;
-    output.innerHTML = '';
-    renderMath(data.latex, output);
+    currentSingleMode = data;
+    showOutputLatex(output, data.latex);
 
     if (data.note) {
       noteEl.style.display = 'block';
@@ -53,18 +50,14 @@ async function runSingleMode(action) {
       noteEl.style.display = 'none';
     }
 
-    // Update Hermitian badge
     const [badgeCls, badgeText] = data.is_hermitian === true ? ['badge-success', 'Yes (Hermitian)']
       : data.is_hermitian === false ? ['badge-warning', 'No (Non-Hermitian)']
       : ['badge-gray', 'Unknown'];
-    hermBadge.className = `badge ${badgeCls}`;
-    hermBadge.textContent = badgeText;
+    setBadge('sm-hermitian-badge', badgeText, badgeCls);
   } catch (err) {
-    output.classList.add('error');
-    output.textContent = err.message;
-    currentSingleModeLatex = '';
-    hermBadge.className = 'badge badge-gray';
-    hermBadge.textContent = 'Error';
+    showOutputError(output, err.message);
+    currentSingleMode = { latex: '' };
+    setBadge('sm-hermitian-badge', 'Error', 'badge-gray');
     if (noteEl) noteEl.style.display = 'none';
   }
 }

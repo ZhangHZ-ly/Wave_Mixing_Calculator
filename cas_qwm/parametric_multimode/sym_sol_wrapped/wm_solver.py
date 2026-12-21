@@ -4,12 +4,15 @@ from threading import RLock
 from sympy.core.singleton import S
 from sympy.core.numbers import I
 from sympy.core.mul import Mul
+from sympy.core.symbol import Dummy
+from sympy.core.traversal import bottom_up
+from sympy.functions.elementary.complexes import Abs
 from sympy.functions.elementary.exponential import exp
 from sympy.physics.quantum.dagger import Dagger
-from ...pattern_perturb.pattern_form import PF, _vpk
+from ...pattern_perturb.pattern_form import PF, _vpk, _ps, bn_simp
 from ...dsolve_pm import dsd1, dsd2
 from .multimode import MultimodeNum2
-from ...wm_variables import a_p, a_s, a_i, t_, nlc, pm, gain
+from ...wm_variables import a_p, a_s, a_i, t_, nlc, pm, gain, g_hat, alpha_0, alpha_2
 from .wm_processor import WMProcessor, unify_radicand
 from .wm_wrapper import WMWrapper
 
@@ -102,6 +105,45 @@ class WMSolver(Sequence):
         f = lambda e: unify_radicand(e, rad)
         return x.apply(f, on_npf=True) if hasattr(x, 'apply') else f(x)
 
+    def _gain_rate(self, mismatch: bool):
+        """The rate gc of the gain g = gc t."""
+        raise NotImplementedError
+
+    def t2g(self, obj, mismatch=None, coherent=False, alpha=None):
+        r"""
+        obj (Expr, PF or WMWrapper) with the time t_ rewritten as the parametric gain: \hat{g} / gc,
+        or g / gc with the driving field in the coherent state |alpha> (coherent; alpha defaults to
+        alpha_0, or alpha_2 in frequency conversion). mismatch defaults to that of the solver
+        (the FWM solver keeps the phase mismatch: pass False for phase-matched FWM).
+        """
+        mismatch = bool(self.pm) if mismatch is None else mismatch
+        spm = isinstance(self, FWMSolver)
+        nd, gc = self.nd, self._gain_rate(mismatch)
+        if coherent:
+            nd_drive = Abs((alpha_0 if self.dc else alpha_2) if alpha is None else alpha) ** 2
+            gc = gc.subs({nd: nd_drive})
+            if not (spm or mismatch):
+                gc = _ps(gc)
+            g_sym, extra_subs = gain, {nd: nd_drive}
+        else:
+            g_sym, extra_subs = g_hat, {}
+        sub_dict = {t_: g_sym * bottom_up(1 / gc, _ps), **extra_subs}
+
+        if spm and mismatch:
+            # all powers of the radicand of gc take its form, so that gc t -> g cancels
+            rad = (2 * gc) ** 2
+
+            # the self-phase-modulation phases exp(±i nlc N t) keep t (in g they would carry 1/gc)
+            def f(expr):
+                phases = {a: Dummy() for a in expr.atoms(exp) if a.has(t_) and not a.has(pm)}
+                back = {d: a.subs(extra_subs) for a, d in phases.items()}
+                e = expr.xreplace(phases).subs(extra_subs)
+                e = unify_radicand(e, rad).subs(sub_dict)
+                return bn_simp(e).xreplace(back)
+        else:
+            f = lambda expr: bn_simp(expr.subs(sub_dict))
+        return obj.apply(f, on_npf=True) if hasattr(obj, 'apply') else f(obj)
+
 
 class TWMSolver(WMSolver):
     """
@@ -169,6 +211,9 @@ class TWMSolver(WMSolver):
                 return PF({((Dagger(a_i),), ()): dsd2(self.gc * t_, dict(), False,
                                                       S.Zero, -I * nlc / self.gc)})
         self.fdf0 = cache(lambda n0, mode: self._unify(_fdf0(n0, mode)))
+
+    def _gain_rate(self, mismatch: bool):
+        return self.gc if mismatch else nlc * self.nd ** S.Half
 
     def _get_sol(self, order: int):
         if order < -1:
@@ -357,6 +402,9 @@ class FWMSolver(WMSolver):
             return expr
         spm = exp(-I * nlc * self.nd * t_)
         return expr * spm if mode == 0 else spm * expr
+
+    def _gain_rate(self, mismatch: bool):
+        return self.gc if mismatch else nlc * self.nd
 
     def _zq(self, obj):
         f = lambda x: x.subs({self.pm: 2 * nlc * self.nd})

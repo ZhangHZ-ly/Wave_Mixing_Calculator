@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Tuple
 
 import re
 import sympy
+from cas_qwm.op_pattern import BosonPat, FermionPat
 from sympy.core.basic import Basic
 from sympy.core.expr import Expr
 from sympy.core.function import Function
@@ -22,6 +23,8 @@ from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.hyperbolic import cosh, sinh, tanh
 from sympy.functions.elementary.miscellaneous import Max, Min, cbrt, root, sqrt
 from sympy.functions.elementary.trigonometric import cos, sin
+from sympy.physics.quantum.dagger import Dagger
+from sympy.physics.quantum.fermion import FermionOp
 from sympy.printing.latex import latex
 from sympy.printing.pretty.pretty_symbology import greek_unicode
 from tokenize import NUMBER, NAME, OP
@@ -32,22 +35,9 @@ from sympy.parsing.sympy_parser import (
     implicit_application,
     implicit_multiplication,
     rationalize,
-    split_symbols_custom,
     standard_transformations,
     stringify_expr,
-    _token_splittable,
 )
-
-
-def custom_can_split(symbol: str) -> bool:
-    """
-    Predicate for whether a token name can be split into multiple single-letter symbols.
-    Tokens containing digits (e.g. 'e1', 'a1', 'b2', 'x0') or underscores are treated
-    as single alphanumeric variable/operator names with index/subscript, and must NEVER be split.
-    """
-    if any(c.isdigit() for c in symbol):
-        return False
-    return _token_splittable(symbol)
 
 
 def split_scientific_variable(tokens, local_dict, global_dict):
@@ -71,7 +61,6 @@ def split_scientific_variable(tokens, local_dict, global_dict):
 
 def _build_transforms(multiplication) -> tuple:
     return (split_scientific_variable,) + standard_transformations + (
-        split_symbols_custom(custom_can_split),
         multiplication,
         implicit_application,
         function_exponentiation,
@@ -108,8 +97,13 @@ _SREPR_CONSTANTS = {n: o for n, o in SAFE_GLOBALS.items() if isinstance(o, Basic
 _NAMED = (Symbol, Dummy, Function, Float)  # classes taking a string (a name, a decimal)
 
 
-def read_srepr(text: str) -> Expr:
-    """Expression from its srepr, building SymPy objects only (no other code runs; text from outside is safe)."""
+def read_srepr(text: str, classes: Dict[str, type] = None, kind: type = Expr) -> Basic:
+    """
+    Object of type `kind` from its srepr, building SymPy objects only (and those of `classes`, by
+    name); no other code runs, so text from outside is safe.
+    """
+    known = {**_SREPR_CLASSES, **(classes or {})}
+
     def build(n, named=False):
         if isinstance(n, ast.Constant) and type(n.value) in (int, float, bool) or (
                 isinstance(n, ast.Constant) and named and isinstance(n.value, str)):
@@ -123,7 +117,7 @@ def read_srepr(text: str) -> Expr:
         if isinstance(n, ast.Call) and all(k.arg for k in n.keywords):
             f = n.func
             if isinstance(f, ast.Name):
-                f = _SREPR_CLASSES.get(f.id)
+                f = known.get(f.id)
                 if f is None:
                     raise ValueError
             else:
@@ -139,9 +133,9 @@ def read_srepr(text: str) -> Expr:
         with evaluate(False):
             res = build(ast.parse(text, mode='eval').body)
     except (SyntaxError, ValueError, TypeError) as e:
-        raise ValueError('Invalid stored function') from e
-    if not isinstance(res, Expr):
-        raise ValueError('Invalid stored function')
+        raise ValueError('Invalid stored expression') from e
+    if not isinstance(res, kind):
+        raise ValueError('Invalid stored expression')
     return res
 
 _AST_OK = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.keyword, ast.Name, ast.Load, ast.Constant,
@@ -269,6 +263,30 @@ ELEMENTARY_FUNCS = {
 }
 DAGGER_ALIASES = ('dag', 'Dagger', 'dagger')
 
+
+def pf_operator(p):
+    """The operator (or adjoint) a PF of a single operator stands for."""
+    if p.table:
+        bs, fs = next(iter(p.table))
+        if bs or fs:
+            return bs[0] if bs else fs[0]
+    return p.expr()
+
+
+def single_mode_pat(op, args, kinds: Dict[str, str], rename: Dict[str, str] = None):
+    """
+    Pat(op, [is_ann,] e1, e2, ...) of a single-mode operator op or its adjoint (args: the parsed
+    arguments after op): a FermionPat for fermion modes (kinds: {mode name: kind}), else a BosonPat.
+    """
+    inner, is_ann = (op.args[0], False) if isinstance(op, Dagger) else (op, bool(getattr(op, 'is_annihilation', True)))
+    exps = list(args)
+    if exps and isinstance(exps[0], bool):
+        is_ann = exps.pop(0)
+    name = str(getattr(inner, 'name', inner))
+    name = (rename or {}).get(name, name)
+    fermion = kinds.get(name) == 'fermion' or isinstance(inner, (FermionOp, FermionPat))
+    return (FermionPat if fermion else BosonPat)(name, is_ann, *(exps or [1]))
+
 RESERVED_NAMES = {
     # Constants
     'i', 'I', 'pi', 'PI', 'e', 'E',
@@ -279,8 +297,7 @@ RESERVED_NAMES = {
     'sqrt', 'log', 'ln',
     # Quantum macros / operators
     'dag', 'Dagger', 'dagger', 'BosonNum', 'N_', 'BP', 'FP',
-    'BosonPat', 'FermionPat',
-    'MMN', 'MMN2', 'Pat', 'pattern',
+    'BosonPat', 'FermionPat', 'Pat', 'pattern',
 }
 
 
@@ -344,12 +361,14 @@ def symbol_assumptions(defn: Dict[str, Any]) -> Dict[str, bool]:
     return {}
 
 
+def object_name(defn: Dict[str, Any]) -> str:
+    """Name of the object of a custom table entry: its object id (shared by its names and saved objects), else its name."""
+    return (defn.get('obj_id') or defn.get('name') or '').strip()
+
+
 def symbol_object(defn: Dict[str, Any]) -> Symbol:
-    """
-    Symbol of a custom table symbol: named by its object id (`obj_id`, shared by the names of one
-    object; its name without one), with its assumptions.
-    """
-    return Symbol((defn.get('obj_id') or defn.get('name') or '').strip(), **symbol_assumptions(defn))
+    """Symbol of a custom table symbol: named by its object name, with its assumptions."""
+    return Symbol(object_name(defn), **symbol_assumptions(defn))
 
 
 def symbol_display(defn: Dict[str, Any]) -> str:
@@ -372,49 +391,41 @@ def latex_key(text: str) -> str:
 def check_displays(entries) -> None:
     """
     Raises ValueError if two different objects of `entries` [(object, display text, name)] are
-    displayed alike (the same LaTeX must be the same symbol object).
+    displayed alike (the same LaTeX must be the same symbol or operator).
     """
     seen: Dict[str, Tuple[Any, str]] = {}
     for obj, text, name in entries:
         key = latex_key(text)
         prev = seen.setdefault(key, (obj, name))
         if prev[0] != obj:
-            raise ValueError(f"'{prev[1]}' and '{name}' are displayed alike ({text}) but are different symbols: "
-                             f"symbols of the same LaTeX must be names of one symbol.")
-
-
-def ref_symbols(refs: Dict[str, str], symbol_defs: Dict[str, Dict[str, Any]]) -> Dict[str, Symbol]:
-    """
-    Custom symbols a saved expression was saved with (`refs`: name in its source input -> definition
-    id), as the objects of their definitions `symbol_defs` (by id).
-    """
-    return {n: symbol_object(symbol_defs[r]) for n, r in refs.items()
-            if r in symbol_defs and not symbol_defs[r].get('builtin_key')}
-
-
-def safe_subs(expr, subs: Dict[Any, Any]):
-    """Apply display-name substitutions, falling back to the original expression on failure."""
-    if not subs:
-        return expr
-    try:
-        return expr.subs(subs)
-    except Exception:
-        return expr
+            raise ValueError(f"'{prev[1]}' and '{name}' are displayed alike ({text}) but are different objects: "
+                             f"entries of the same LaTeX must be identifiers of one symbol or operator.")
 
 
 def display_latex(expr, subs: Dict[Any, Any]) -> str:
-    """LaTeX of an expression shown with its display names."""
-    return latex(safe_subs(expr, subs))
+    """LaTeX of an expression shown with its display names (as it is if the substitution fails)."""
+    try:
+        expr = expr.subs(subs) if subs else expr
+    except Exception:
+        pass
+    return latex(expr)
 
 
 # prefix of the result ids of this process (the worker index of a multi-process server, e.g. '2.')
 RESULT_TAG = ''
 
 
+def lru_put(store: OrderedDict, key, value, cap: int):
+    """Puts `value` under `key` as the most recent entry of `store`, the least recent dropped beyond `cap`; returns it."""
+    store.pop(key, None)
+    store[key] = value
+    while len(store) > cap:
+        store.popitem(last=False)
+    return value
+
+
 def keep_result(store: OrderedDict, value, cap: int = 256) -> str:
     """Keeps `value` under a new random id (the least recently kept dropped beyond `cap`) and returns the id."""
     rid = RESULT_TAG + uuid4().hex
-    store[rid] = value
-    while len(store) > cap:
-        store.popitem(last=False)
+    lru_put(store, rid, value, cap)
     return rid

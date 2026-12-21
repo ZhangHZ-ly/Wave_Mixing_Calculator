@@ -1,59 +1,26 @@
 // ====================================================
-// main.js - Application Initialization & MathJax Setup
+// main.js - Application Initialization & KaTeX Rendering
 // ====================================================
 function renderStaticMath(root = document.body) {
-  if (typeof renderMathInElement === 'function') {
-    renderMathInElement(root, {
-      delimiters: [
-        {left: '$$', right: '$$', display: true},
-        {left: '\\(', right: '\\)', display: false}
-      ],
-      ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option"],
-      throwOnError: false
-    });
-  } else if (typeof katex !== 'undefined') {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
-    const nodesToReplace = [];
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.parentElement && ['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'OPTION'].includes(node.parentElement.tagName)) continue;
-      if (node.nodeValue && node.nodeValue.includes('\\(') && node.nodeValue.includes('\\)')) {
-        nodesToReplace.push(node);
-      }
-    }
-    for (const textNode of nodesToReplace) {
-      const parent = textNode.parentNode;
-      if (!parent) continue;
-      const parts = textNode.nodeValue.split(/(\\\([\s\S]*?\\\))/g);
-      const frag = document.createDocumentFragment();
-      for (const part of parts) {
-        if (part.startsWith('\\(') && part.endsWith('\\)')) {
-          const math = part.slice(2, -2).trim();
-          const span = document.createElement('span');
-          try {
-            span.innerHTML = katex.renderToString(math, { displayMode: false, throwOnError: false });
-          } catch (e) {
-            span.textContent = part;
-          }
-          frag.appendChild(span);
-        } else if (part) {
-          frag.appendChild(document.createTextNode(part));
-        }
-      }
-      parent.replaceChild(frag, textNode);
-    }
-  }
+  if (typeof renderMathInElement !== 'function') return;  // called again once auto-render has loaded
+  renderMathInElement(root, {
+    delimiters: [
+      {left: '$$', right: '$$', display: true},
+      {left: '\\(', right: '\\)', display: false}
+    ],
+    ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option"],
+    throwOnError: false
+  });
 }
 
 
 // Initialization
 document.addEventListener('DOMContentLoaded', () => {
   renderWorkspaceTable('tab2');
-  if (!getWmMismatch()) removePmFromWmTable();
-  insertWmAmplitudeRows();
+  presetRow('pm').offTab = !getWmMismatch();
   saveWmTableItemsToStorage();
   renderWorkspaceTable('tab3');
-  syncSymbolKeys().then(() => { renderWorkspaceTable('tab2'); renderWorkspaceTable('tab3'); });
+  syncObjectKeys().then(() => { renderWorkspaceTable('tab2'); renderWorkspaceTable('tab3'); });
   onModeTypeChange();
   onWmCascadeToggle(false);
   onWmProcessChange();
@@ -97,4 +64,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (detailsBody) renderItemDetailsTable({ ...activeEditItem, order: val }, detailsBody, activeWorkspace);
     });
   }
+
+  // Tab 3 on opening; the tab and Tab 3 subtab of the browser tab kept on reloading
+  const tab = sessionStorage.getItem('qc_tab'), sub = sessionStorage.getItem('qc_wm_subtab');
+  switchTab(tab && document.getElementById(tab)?.classList.contains('panel') ? tab : 'tab-wm');
+  switchWmSubTab(sub && document.getElementById(sub)?.classList.contains('subtab-panel') ? sub : 'wm-sub-defined');
 });

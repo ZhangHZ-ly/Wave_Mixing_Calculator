@@ -201,8 +201,15 @@ function plotTreatedKind(v, comp) {
 // Plot kind ('expr' | '2d' | '3d'), roles and validity of the parameter inputs in table order
 function plotInputState() {
   const comps = [...document.querySelectorAll('#plot-params tbody tr')].map(tr => tr.querySelector('.plot-comp')?.value);
-  const vals = [...document.querySelectorAll('#plot-params .plot-value')].map((el, i) => plotTreatedKind(plotValueKind(el.value), comps[i]));
-  const angle = i => !!plotParams?.symbols[i]?.angle;
+  const texts = [...document.querySelectorAll('#plot-params .plot-value')].map(el => el.value);
+  return plotRoles(texts, comps, texts.map((_, i) => !!plotParams?.symbols[i]?.angle), plotParams?.limits);
+}
+
+// The same for the value texts, complex treatments and angle flags of the parameters, and the
+// largest numbers of colors and line styles
+function plotRoles(texts, comps, angles, limits) {
+  const vals = texts.map((t, i) => plotTreatedKind(plotValueKind(t), comps[i]));
+  const angle = i => angles[i];
   const at = k => vals.flatMap((v, i) => (v.kind === k ? [i] : []));
   const rng = at('range'), dis = at('discrete'), blank = at('blank');
   const roles = vals.map(v => (v.kind === 'single' ? 'fixed' : ''));
@@ -228,7 +235,7 @@ function plotInputState() {
       kind = '2d';
       [...rng, ...dis].forEach((i, j) => {
         roles[i] = ['x axis', 'color', rng.length ? 'line style' : 'marker'][j];
-        const lim = plotParams.limits[j === 1 ? 'color' : 'style'];
+        const lim = limits[j === 1 ? 'color' : 'style'];
         if (j && vals[i].n > lim) {
           roles[i] += ` (max ${lim})`;
           bad.add(i);

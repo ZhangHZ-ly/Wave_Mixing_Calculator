@@ -17,9 +17,15 @@ stay in the sums.
 """
 from functools import cached_property
 from sympy.core.singleton import S
-from sympy.core.numbers import I
+from sympy.core.numbers import I, Rational
 from sympy.core.sympify import sympify
 from sympy.core.symbol import Symbol, symbols
+from sympy.core.function import diff, expand
+from sympy.functions.elementary.miscellaneous import sqrt
+from sympy.functions.elementary.complexes import Abs
+from sympy.functions.combinatorial.factorials import factorial
+from sympy.series.series import series
+from sympy.polys.polytools import cancel, factor
 from sympy.functions.elementary.hyperbolic import sinh
 from sympy.functions.elementary.exponential import exp
 from sympy.physics.quantum.operator import HermitianOperator
@@ -29,6 +35,7 @@ from ...pattern_perturb.pattern_form import PF, _vpk
 from ...dsolve_pm import dsd1, dsd2
 from ...wm_variables import t_, nlc, pm, nm, gain
 from .multimode import MultimodeCOP
+from .wm_processor import pe_scope
 from .wm_wrapper import WMWrapper
 from .wm_solver import FWMSolver
 
@@ -89,9 +96,10 @@ class FWMSolver2:
     Kerr terms (`kerr=False`: the FWMSolver Hamiltonian only), in the Ñ frame (module docstring).
 
     `get_sol()`: (a_0, a_1, a_2) as WMWrapper with the explicit pair a_1_1, a_2_1.
-    `fock_moments()`: <N_1>, <a_1 a_2 a_0†²>, <a_0†² a_0²> for a Fock drive |N_0> and vacuum weak modes.
-    `pump_ref_variance()`: V = 1 + 2<N_1> - 2|<a_1 a_2 a_0†²>| / <a_0†² a_0²>^(1/2) for a coherent
-    drive |α|² = N_0 and Δk = 2χN_0, as e^{-2g} + V_1(g)/N_0, g = χ N_0 t.
+    `quadrature(u)`: two-mode quadrature with the output drive as phase reference.
+    `fock_moments()`: <N_1>, <a_1 a_2 e^{-2iφ}> for a Fock drive |N_0> and vacuum weak modes.
+    `quadrature_variance()`: its variance for a coherent drive |α|² = N_0 and Δk = 2χN_0, as
+    V_0 + V_1(g)/N_0, g = χ N_0 t.
     """
 
     def __init__(self, kerr=True):
@@ -155,7 +163,8 @@ class FWMSolver2:
         pump = a0 + self._solve1((a0 @ nw_r + a0.adjoint() @ a_r * 2) * (-I * nlc), 1)
         amn = lambda w: w.assert_mode_number(1, partially=True)
         P, W1, W2 = amn(pump), amn(w1), amn(w2)
-        # order-2 sources from the residuals of the lower orders; C'' - gc² C = σ' + λσ - iχ a_0² σ_partner†
+        # inhomogeneous terms σ: what the lower orders leave in the Heisenberg equations at order 2;
+        # the correction C solves C'' - gc² C = σ' + λσ - iχ a_0² σ_partner† (dsd2)
         sig1 = -(W1.diff(t_) - self.rhs_weak(P, W1, W2, nw_r, a_r)).expand(2)
         sig2 = -(W2.diff(t_) - self.rhs_weak(P, W2, W1, nw_r, a_r)).expand(2)
         lam = WMWrapper(p, {(None,): PF({_vpk: I * (pm / 2 - nlc * p.nd)})})
@@ -181,25 +190,42 @@ class FWMSolver2:
                 (x2.diff(t_) - self.rhs_weak(a0, x2, x1, nw_r, a_r)).expand(2))
 
     @cached_property
+    def phase(self):
+        """e^{iφ} = a_0 N_0^{-1/2} of the output drive, to relative order 1/N_0."""
+        p = self.processor
+        a0 = self.get_sol()[0].with_order(1, False)
+        with pe_scope():
+            p.func_order = 3
+            return a0 @ (a0.adjoint() @ a0) ** Rational(-1, 2)
+
+    def quadrature(self, u=Symbol('u')):
+        """X = (y_1 - y_2)/√2, y_1 = u a_1 e^{-iφ} + h.c., y_2 = a_2 e^{-iφ} + h.c., |u| = 1
+        (vacuum variance 1)."""
+        _, x1, x2 = (w.with_order(2, False) for w in self.get_sol())
+        ph = self.phase
+        phd = ph.adjoint()
+        y1 = (x1 @ phd) * u + (ph @ x1.adjoint()) * (1 / u)
+        y2 = x2 @ phd + ph @ x2.adjoint()
+        return (y1 - y2) * (1 / sqrt(2))
+
+    @cached_property
     def _fock(self):
-        a0, x1, x2 = self.get_sol()
-        a0d = a0.adjoint()
+        _, x1, x2 = (w.with_order(2, False) for w in self.get_sol())
+        phd = self.phase.adjoint()
         n = Symbol('n', positive=True)
         out = {}
-        for k, w, o in (('N1', x1.adjoint() * x1, 2), ('C', x1 * x2 * a0d * a0d, 0),
-                        ('D', a0d * a0d * a0 * a0, -2)):
-            v = w.expand(o).eval_vacuum(['a_1', 'a_2']).eval_vacuum(['a_1_1', 'a_2_1']).expr
+        for k, w in (('N1', x1.adjoint() * x1), ('Q', x1 * x2 * phd * phd)):
+            v = w.expand(2).eval_vacuum(['a_1', 'a_2']).eval_vacuum(['a_1_1', 'a_2_1']).expr
             out[k] = v.xreplace({b: n for b in v.atoms(BosonNum)})
         return n, out
 
     def fock_moments(self):
-        """{'N1', 'C', 'D'}: <N_1>, <a_1 a_2 a_0†²>, <a_0†² a_0²> in |n>|vac> (n = Symbol('n'));
-        accurate to relative order 1/n, with Δk = pm and t = _t free."""
+        """(n, {'N1', 'Q'}): <N_1>, <a_1 a_2 e^{-2iφ}> in |n>|vac> (n = Symbol('n')); accurate to
+        relative order 1/n, with Δk = pm and t = _t free."""
         return self._fock
 
     @cached_property
     def _variance(self):
-        from sympy import series, diff, factorial, sqrt, expand, cancel, factor, Abs
         n, mom = self._fock
         g, x, e, E = symbols('g x epsilon E', positive=True)
         U = Symbol('U')
@@ -214,23 +240,25 @@ class FWMSolver2:
 
         conj = lambda w: w.subs({U: 1 / U, I: -I}, simultaneous=True)
         cf = {}
-        for k, scale in (('N1', 1), ('C', e), ('D', e**2)):
+        for k in ('N1', 'Q'):
             F = mom[k].subs(rep).subs({pm: 2 * nlc / e, t_: g * e / nlc})
             cm = {0: 1, 1: 0, 2: e}  # central moments of x = (n - N_0)/N_0, Poisson(N_0), to O(1/N_0)
             tot, d = 0, F
             for j in range(3):
                 tot += d.subs(x, 0) * cm[j] / factorial(j)
                 d = diff(d, x)
-            avg = series(expand(tot * scale), e, 0, 2).removeO()
+            avg = series(expand(tot), e, 0, 2).removeO()
             cf[k] = [to_eu(avg.coeff(e, j)) for j in (0, 1)]
-        (N10, N11), (C0, C1), (D0, D1) = cf['N1'], cf['C'], cf['D']
-        r0 = (sqrt(factor(cancel(C0 * conj(C0)))) / sqrt(factor(D0))).replace(Abs, lambda z: z)  # E > 1
-        q = C1 / C0
+        (N10, N11), (Q0, Q1) = cf['N1'], cf['Q']
+        r0 = sqrt(factor(cancel(Q0 * conj(Q0)))).replace(Abs, lambda z: z)  # E > 1
+        q = Q1 / Q0
         V0 = cancel(1 + 2 * N10 - 2 * r0)
-        V1 = cancel(2 * N11 - 2 * r0 * ((q + conj(q)) / 2 - D1 / (2 * D0)))
+        V1 = cancel(2 * N11 - r0 * (q + conj(q)))
         return g, expand(V0).subs(E, exp(g)), expand(V1).subs(E, exp(g))
 
-    def pump_ref_variance(self):
-        """(g, V_0, V_1): V = V_0 + V_1 / N_0 + O(1/N_0²), coherent drive |α|² = N_0, Δk = 2χN_0,
-        g = χ N_0 t, n_m further vacuum pairs (the symbol nm)."""
+    def quadrature_variance(self):
+        """(g, V_0, V_1): min_u <X²> = V_0 + V_1 / N_0 + O(1/N_0²), coherent drive |α|² = N_0,
+        Δk = 2χN_0, g = χ N_0 t, n_m further vacuum pairs (the symbol nm). Only the terms of X²
+        that conserve N_1 - N_2 survive, and e^{-iφ} e^{iφ} = 1, so
+        <X²> = 1 + <N_1> + <N_2> - 2 Re(u <a_1 a_2 e^{-2iφ}>)."""
         return self._variance

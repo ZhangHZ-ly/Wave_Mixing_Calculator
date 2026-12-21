@@ -1,6 +1,6 @@
 from __future__ import annotations
 import re
-from typing import Optional, Set, Tuple
+from typing import Any, Dict, Set
 
 from cas_qwm.op_pattern import BosonNum, BosonPat, FermionPat
 from sympy.core.singleton import S
@@ -29,13 +29,14 @@ def _check_normal_orderable(simplified, exp_symbols: Set[Symbol]) -> None:
         raise ValueError("Cannot perform normal ordering: undetermined symbols exist in the simplified expression.")
 
 
-def eval_single_mode(mode_type: str, name: str, first_op: str, exp_str: str, action: str) -> Tuple[str, Optional[bool], Optional[str]]:
+def eval_single_mode(mode_type: str, name: str, first_op: str, exp_str: str, action: str) -> Dict[str, Any]:
     """
     Evaluates single-mode quantum operator product (BosonPat or FermionPat).
     Letters in exp_str are treated as undetermined nonnegative integers (Symbol(..., integer=True, nonnegative=True)).
     Other non-alphanumeric characters are treated as separators.
     Normal ordering is not supported if the simplified expression contains unknowns.
-    Returns: (latex_str, is_hermitian, note)
+    Returns {latex, is_hermitian, note, pat}, pat = {source, operator, kind, unknowns}: the product as
+    a Tab 2 input, its operator and kind and its unknown exponents.
     """
     is_boson = (mode_type == 'boson')
     name = (name or '').strip() or ('a' if is_boson else 'c')
@@ -89,5 +90,13 @@ def eval_single_mode(mode_type: str, name: str, first_op: str, exp_str: str, act
             norm = 1 - FermionPat(name, False, 1, 1) if is_pair and simp.left_base.is_annihilation else simp
 
     target = orig if action == 'original' else (simp if action == 'patform' else norm)
-    note = _FF_NOTE if target.has(FallingFactorial) else None
-    return latex(target), is_hermitian, note
+    if orig == S.One:
+        source, unknowns = '1', []
+    else:
+        source = f"Pat({name if is_ann else f'dag({name})'}, {', '.join(map(str, exps))})"
+        unknowns = list(dict.fromkeys(str(e) for e in exps if e in exp_symbols))
+    return {
+        'latex': latex(target), 'is_hermitian': is_hermitian,
+        'note': _FF_NOTE if target.has(FallingFactorial) else None,
+        'pat': {'source': source, 'operator': name, 'kind': mode_type, 'unknowns': unknowns},
+    }

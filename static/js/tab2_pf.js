@@ -7,14 +7,11 @@
 async function runPf(useRem) {
   const input = document.getElementById('pf-input').value.trim();
   const output = document.getElementById('pf-output');
-  const modeTag = document.getElementById('pf-mode-tag');
   const remainderContainer = document.getElementById('pf-remainder-container');
   const remainderOutput = document.getElementById('pf-remainder-output');
 
-  output.classList.remove('error');
   if (!input) {
-    output.classList.add('error');
-    output.textContent = 'Please enter a quantum expression to calculate!';
+    showOutputError(output, 'Please enter a quantum expression to calculate!');
     return;
   }
 
@@ -22,9 +19,7 @@ async function runPf(useRem) {
 
   const expand = !!document.getElementById('pf-expand')?.checked;
 
-  output.innerHTML = '<span style="color: var(--text-secondary);">Calculating PF...</span>';
-  modeTag.className = useRem ? 'badge badge-warning' : 'badge badge-gray';
-  modeTag.textContent = (useRem ? '_rem method (with remainder)' : '_ind method') + (expand ? ' | expanded' : '');
+  showOutputNote(output, 'Calculating PF...');
 
   const { symbols, operators, namedExprs } = extractWorkspaceDefinitions('tab2');
 
@@ -41,8 +36,7 @@ async function runPf(useRem) {
     currentPfLatex = data.latex;
     currentPfSourceInput = input;
     currentPfResultId = data.result_id;
-    output.innerHTML = '';
-    renderMath(data.latex, output);
+    showOutputLatex(output, data.latex);
 
     const remLatex = data.remainder_latex;
     if (useRem && remLatex !== null && remLatex !== undefined) {
@@ -55,8 +49,7 @@ async function runPf(useRem) {
       currentPfRemainderLatex = '';
     }
   } catch (err) {
-    output.classList.add('error');
-    output.textContent = err.message;
+    showOutputError(output, err.message);
     remainderContainer.style.display = 'none';
   }
 }

@@ -1,22 +1,28 @@
 """
 Evaluation of Tab 3 inputs: the saved expressions they refer to (held, or rebuilt from their
-source inputs), input-state assertions, cascaded stages and assigned parameter values.
+source inputs), input-state assertions with the gain form, cascaded stages and assigned parameter values.
 """
 from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cas_qwm.parametric_multimode import WMWrapper
+from cas_qwm.pattern_perturb.pattern_form import _ps
+from cas_qwm.wm_variables import t_, nlc
+from sympy.core.traversal import bottom_up
+from sympy.functions.elementary.complexes import Abs
 
-from ..common import order_by_refs, ref_symbols, validated_name
+from ..common import order_by_refs, validated_name
+from ..stored import StoredMissing, new_stored
 from .cascaded import cascade_stage
-from .parsing import WMEvalContext, as_order, build_context, effective_degenerate, parse_input, parse_number, \
-    referenced_expressions
-from .results import WM_VARIABLES, record_result, save_wm_variable
-from .transforms import apply_assertions
+from .checks import referenced_expressions
+from .entries import effective_degenerate, saved_entries, table_entries
+from .orders import as_order
+from .parsing import WMEvalContext, build_context, coherent_alpha, parse_input, parse_number
+from .results import WM_VARIABLES, pack_wm, record_result, save_wm_variable, unpack_wm
 
-__all__ = ['ASSERTION_KEYS', 'cascade_config', 'prepare_evaluation', 'evaluate_context', 'replay_assertions',
-           'assign_values', 'eval_wave_mixing']
+__all__ = ['ASSERTION_KEYS', 'cascade_config', 'prepare_evaluation', 'apply_assertions', 'evaluate_context',
+           'replay_assertions', 'assign_values', 'eval_wave_mixing']
 
 # keys of an assertion configuration besides 'order', 'cascade' ({symbol, phases}) and the
 # assigned values 'subs' ({symbol name: number text}) with their LaTeX 'labels'
@@ -56,17 +62,22 @@ def _seeded_split(text: str, named_expressions: List[Dict[str, Any]], process: s
 def _bind_saved(ctx: WMEvalContext, named_expressions: List[Dict[str, Any]], seeded_mm: Set[str],
                 direct: Set[str]) -> None:
     """
-    Binds the saved expressions in the namespace of ctx: the held object of each definition, or its
-    source input evaluated again with the definitions (saved expressions, symbols) it was saved with
-    (and its assertions or cascaded stage); the table names are bound to their current definitions.
+    Binds the saved expressions in the namespace of ctx: the held object of each definition, else
+    its stored object (`stored`, kept by the browser), else its source input evaluated again with
+    the objects of the entries it referred to when saved (and its assertions or cascaded stage);
+    the table names are bound to their current definitions.
     """
     s, single_mode, degenerate = ctx.solver, ctx.single_mode, ctx.degenerate
-    base_dict = dict(ctx.local_dict)
     built: Dict[str, WMWrapper] = {}
     for ne in order_by_refs(named_expressions):
         ne_name = validated_name(ne, 'expression') if ne.get('name') else None
         is_direct = ne['id'] in direct
         w_ne = None if is_direct else WM_VARIABLES.get(ne['id'])
+        if w_ne is None and not is_direct and ne.get('stored'):
+            try:
+                WM_VARIABLES[ne['id']] = w_ne = unpack_wm(ne['stored'])
+            except ValueError as e:
+                raise ValueError(f"Saved expression '{ne_name or ne.get('source_input')}': {e}")
         is_new = w_ne is None
         cfg = ne.get('assertion')
         vacant = ne['id'] in seeded_mm
@@ -75,20 +86,15 @@ def _bind_saved(ctx: WMEvalContext, named_expressions: List[Dict[str, Any]], see
             ne_str = (ne.get('source_input') or '').strip()
             if not ne_str:
                 continue
-            refs = ne.get('refs', {})
-            syms = ref_symbols(refs, ctx.symbol_defs)
-            scope = {**base_dict, **{n: WMWrapper.from_val(o, s.processor) for n, o in syms.items()},
-                     **{n: built[r] for n, r in refs.items() if r in built}}
-            sym_defs = [*(d for d in ctx.symbols if d.get('name') not in syms),
-                        *({**ctx.symbol_defs[refs[n]], 'name': n} for n in syms)]
+            scope, entries = ctx.saved_scope(ne, built)
             try:
                 w_ne = parse_input(ne_str, ctx, scope)
                 if cfg:  # asserted expression: its assertions are applied again
-                    w_ne = replay_assertions(replace(ctx, val=w_ne, local_dict=scope, symbols=sym_defs,
+                    w_ne = replay_assertions(replace(ctx, val=w_ne, local_dict=scope, entries=entries,
                                                      single_mode=single_mode and not replay_mm), cfg)
                 elif ne.get('cascade'):  # its cascaded stage, applied again
                     casc = ne['cascade']
-                    w_ne = evaluate_context(replace(ctx, val=w_ne, local_dict=scope, symbols=sym_defs),
+                    w_ne = evaluate_context(replace(ctx, val=w_ne, local_dict=scope, entries=entries),
                                             int(casc.get('order', 1)), {'cascade': casc})[0]
             except Exception as e:
                 raise ValueError(f"Failed to evaluate named expression '{ne_name or ne_str}': {e}")
@@ -104,7 +110,8 @@ def _bind_saved(ctx: WMEvalContext, named_expressions: List[Dict[str, Any]], see
                     f"(not held by the backend) only up to order {w_ne.order}, below its "
                     f"recorded order {rec}.")
             elif not is_direct:
-                save_wm_variable(ne['id'], w_ne, s, order=None if w_ne.is_exact else w_ne.order)
+                w = save_wm_variable(ne['id'], w_ne, s, order=None if w_ne.is_exact else w_ne.order)
+                new_stored(ne['id'], w, pack_wm)
         if single_mode and not (is_new and cfg and not replay_mm):  # replayed assertions convert it
             w_ne = w_ne.assert_mode_number(not vacant, degenerate)
         built[ne['id']] = w_ne
@@ -117,7 +124,6 @@ def prepare_evaluation(
     order: int,
     symbols: List[Dict[str, Any]],
     operators: List[Dict[str, Any]],
-    mm_operators: List[Dict[str, Any]],
     named_expressions: List[Dict[str, Any]],
     process: str = 'twm_dc',
     mismatch: bool = False,
@@ -126,17 +132,26 @@ def prepare_evaluation(
 ) -> WMEvalContext:
     """
     WMEvalContext of a Tab 3 input parsed with the saved expressions it refers to (see build_context;
-    degenerate is effective only with single_mode in down-conversion).
+    degenerate is effective only with single_mode in down-conversion). Raises StoredMissing for the
+    saved expressions neither held nor sent with their stored objects although the browser has them
+    (`has_stored`).
     """
     degenerate = effective_degenerate(single_mode, degenerate, process)
     seeded_mm, direct, named_expressions = _seeded_split(text, named_expressions, process, single_mode, degenerate)
+    rebuilt = [ne for ne in named_expressions
+               if ne['id'] in direct or (ne['id'] not in WM_VARIABLES and not ne.get('stored'))]
+    missing = [ne['id'] for ne in rebuilt if ne.get('has_stored') and ne['id'] not in direct]
+    if missing:
+        raise StoredMissing(missing)
     # the input and, to their recorded orders, the saved expressions to rebuild set the evolved order
-    targets = [(text, as_order(order))]
-    for ne in named_expressions:
+    entries, by_id = table_entries(symbols, operators, named_expressions)
+    targets = [(text, as_order(order), None)]
+    for ne in rebuilt:
         src = (ne.get('source_input') or '').strip()
-        if src and (ne['id'] not in WM_VARIABLES or ne['id'] in direct):
-            targets.append((src, as_order(ne['order'] if ne.get('order') is not None else order)))
-    ctx = build_context(targets, symbols, operators, mm_operators, named_expressions, process=process,
+        if src:
+            targets.append((src, as_order(ne['order'] if ne.get('order') is not None else order),
+                            saved_entries(ne, by_id, entries)))
+    ctx = build_context(targets, symbols, operators, named_expressions, process=process,
                         mismatch=mismatch, single_mode=single_mode, degenerate=degenerate)
     _bind_saved(ctx, named_expressions, seeded_mm, direct)
     try:
@@ -144,6 +159,91 @@ def prepare_evaluation(
     except Exception as e:
         raise ValueError(f"Calculation failed: {e}")
     return ctx
+
+
+def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], times: Tuple = ()) -> Tuple:
+    """
+    Evaluates `val` (parsed in ctx) under the input-state assertions of `cfg` and returns its
+    time and gain representations (val_t, val_g):
+    - coherent_drive: strong driving field input is in coherent state |alpha>, with the
+      amplitude symbol coherent_alpha(ctx)
+    - vacuum_signal: signal field (a_1) input is in vacuum |0>
+    - vacuum_other_weak: remaining weak field (a_2 if dc else a_0) input is in vacuum |0>
+    Without any assertion, the result is expanded to the given order and simplified
+    by product-to-sum grouping of the functions of t and, separately, of each further
+    time variable in `times` (cascaded systems).
+    With ctx.degenerate (single-mode down-conversion, signal = idler = a_1), the value is
+    converted to the degenerate single mode first, and either vacuum assertion puts
+    the degenerate mode a_1 in vacuum.
+    - seed_mode (None: no seeding), seed_vac_c (default True), seed_observed: coherent seeding of
+      a separate weak mode |beta_j>, coupled with its partner in vacuum (seed_vac_c) or in |beta_k>;
+      see WMWrapper.seeded_separate for the modes (down-conversion: 1 signal, 0 degenerate;
+      state transfer: the index of the seeded mode; four-wave mixing: signal). In multimode
+      processing, the seeded modes are split from the multimode sums (whose rest keeps n_m)
+      and averaged exactly; `seed_observed` makes the single-mode weak-field operators the
+      seeded modes themselves, and the vacuum assertions then apply to the remaining modes.
+      In single-mode processing, the weak modes themselves are in these states (the vacuum
+      assertions of the weak fields are void); a degenerate seed then requires degenerate
+      single-mode processing.
+    """
+    s, proc, mismatch, single_mode, degenerate = ctx.solver, ctx.proc, ctx.mismatch, ctx.single_mode, ctx.degenerate
+    p = s.processor
+    if degenerate:
+        val = val.assert_mode_number(degenerate=True)
+
+    seed_mode, seed_vac_c = cfg.get('seed_mode'), cfg.get('seed_vac_c', True)
+    seed_observed = bool(cfg.get('seed_observed'))
+    seeding = seed_mode is not None
+    if seeding:
+        if not single_mode:
+            val = val.seeded_separate(seed_mode, seed_vac_c, observed=seed_observed)
+        elif degenerate:  # the degenerate single mode a_1 itself is in |beta_1>
+            val = val.seeded_separate(1, True, observed=True)
+        else:
+            if proc == 'twm_dc' and int(seed_mode) == 0:
+                raise ValueError('A degenerate seed requires multimode or degenerate '
+                                 'single-mode processing')
+            val = val.assert_mode_number().seeded_separate(seed_mode, seed_vac_c, observed=True)
+
+    # with seeding in single-mode processing, the weak modes are in the seeded states
+    weak_vac = not (seeding and single_mode)
+    vac_signal = weak_vac and bool(cfg.get('vacuum_signal'))
+    vac_other = weak_vac and bool(cfg.get('vacuum_other_weak'))
+    if degenerate:
+        vac_modes = ['a_1'] if vac_signal or vac_other else []
+    else:
+        vac_modes = ['a_1'] * vac_signal + ['a_2' if s.dc else 'a_0'] * vac_other
+    if vac_modes:
+        val = val.eval_vacuum(vac_modes)
+
+    if cfg.get('coherent_drive'):
+        if single_mode:
+            val = val.assert_mode_number(degenerate=degenerate)
+        alpha = coherent_alpha(ctx)
+        val_t = val.eval_coherent(order, alpha)
+        if proc == 'fwm' and not mismatch:
+            pm_cohr = 2 * nlc * (Abs(alpha) ** 2)
+            val_t = val_t.apply(lambda x: bottom_up(x.subs({s.pm: pm_cohr}), _ps), on_npf=True)
+        return val_t, s.t2g(val_t, mismatch, coherent=True, alpha=alpha)
+
+    ts = tuple(dict.fromkeys((t_, *times)))
+
+    def _postprocess_pf(pf_item):
+        if not pf_item:
+            return pf_item
+        if order >= 0:
+            return pf_item.apply(lambda t: p.p2s(t, ts, simp=p.n_simp))
+        return pf_item.apply(p.n_simp)
+
+    val = val.expand(order)
+    if proc == 'fwm' and not mismatch:
+        val = s._zq(val)
+    if mismatch:  # one form of the radicand of gc, so that its powers merge in the simplification
+        val = s._unify(val)
+    val = val.apply(_postprocess_pf)
+    if single_mode:
+        val = val.assert_mode_number(degenerate=degenerate)
+    return val, s.t2g(val, mismatch)
 
 
 def evaluate_context(ctx: WMEvalContext, order: int, cfg: Optional[Dict[str, Any]] = None) -> Tuple[WMWrapper, WMWrapper]:
@@ -175,7 +275,6 @@ def eval_wave_mixing(
     use_gain: bool,
     symbols: List[Dict[str, Any]],
     operators: List[Dict[str, Any]],
-    mm_operators: List[Dict[str, Any]],
     named_expressions: List[Dict[str, Any]],
     process: str = 'twm_dc',
     mismatch: bool = False,
@@ -190,7 +289,7 @@ def eval_wave_mixing(
     seed_mode, seed_vac_c, seed_observed} (see apply_assertions) and evolved for a further time in a
     cascaded stage {symbol, phases} (phases (phi_0, phi_1, phi_2): real numbers or symbols, '' for 0).
     """
-    ctx = prepare_evaluation(text, order, symbols, operators, mm_operators, named_expressions,
+    ctx = prepare_evaluation(text, order, symbols, operators, named_expressions,
                              process=process, mismatch=mismatch, single_mode=single_mode, degenerate=degenerate)
     val_t, val_g = evaluate_context(ctx, order, {**(assertions or {}), 'cascade': cascade})
     return record_result(ctx, val_t, val_g, order, use_gain)

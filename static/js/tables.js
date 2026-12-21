@@ -9,8 +9,14 @@ function renderWorkspaceTable(ws) {
 
   const items = isWm ? wmTableItems : tableItems;
   const inputId = isWm ? 'wm-input' : 'pf-input';
+  if (isWm) {
+    renderPresetTable();
+    const casc = document.getElementById('wm-cascade-symbol');
+    if (casc) casc.placeholder = presetName('t') || 't';
+  }
+  const shown = items.filter(x => !x.offTab);
 
-  if (!items.length) {
+  if (!shown.length) {
     const emptyMsg = isWm
       ? 'No defined entries. Click "Reset Defaults" or "Add / Create" in the top-right.'
       : 'No defined symbols or operators. Click "Add / Create" in the top-right to create one.';
@@ -19,15 +25,15 @@ function renderWorkspaceTable(ws) {
   }
 
   const curProcess = getWmProcess();
-  const isDc = getWmDc();
   const orderVal = parseInt(getWmOrderValue());
-  const isSingleMode = getWmSingleMode();
   const isDegenerate = getWmDegenerate();
 
   // Tab 2 badges span the full cell width
   const badge = (cls, text, full = !isWm) => `<span class="badge ${cls}${full ? ' badge-full' : ''}">${text}</span>`;
+  const sameAs = (others, label) => (others.length ? `\nSame ${label} as: ${others.map(x => x.name).join(', ')}` : '');
+  const sameObject = item => items.filter(x => x.type === item.type && x.objId && x.objId === item.objId && x.id !== item.id);
 
-  items.forEach(item => {
+  shown.forEach(item => {
     const tr = document.createElement('tr');
     tr.dataset.id = item.id;
 
@@ -52,26 +58,24 @@ function renderWorkspaceTable(ws) {
         if (item.isPositive) attrs.push('Positive');
         attrOrDef = attrs.length ? attrs.join(', ') : 'Complex';
         if (item.builtinKey) attrOrDef = `Coherent amplitude (built-in, fixed order): ${attrOrDef}`;
-        const others = items.filter(x => x.type === 'symbol' && x.objId && x.objId === item.objId && x.id !== item.id);
-        if (others.length) attrOrDef += `\nSame symbol as: ${others.map(x => x.name).join(', ')}`;
+        attrOrDef += sameAs(sameObject(item), 'symbol');
       }
     } else if (item.type === 'operator') {
       const isBoson = item.kind === 'boson';
       const kindName = isBoson ? 'Boson' : 'Fermion';
       typeBadge = badge(isBoson ? 'badge-success' : 'badge-warning', `${kindName} ${isWm ? 'Mode' : 'Operator'}`);
       attrOrDef = `${isWm ? 'Custom' : 'Single'} ${kindName} Mode`;
+      attrOrDef += sameAs(sameObject(item), 'operator');
+    } else if (item.type === 'preset') {
+      const isOp = item.modeIndex !== undefined;
+      typeBadge = badge(isOp ? 'badge-success' : 'badge-info', isOp ? 'Initial Operator' : 'Commutative Symbol', false);
+      attrOrDef = item.notes;
+      const key = item.preset || item.aliasOf;
+      attrOrDef += sameAs(items.filter(x => x.id !== item.id && x.name && (x.preset === key || x.aliasOf === key)), isOp ? 'operator' : 'symbol');
     } else if (item.type === 'evolved_op') {
       typeBadge = badge('badge-success', 'Evolved Operator', false);
       const modeLabels = ['Pump (mode 0)', 'Signal (mode 1)', 'Idler (mode 2)'];
       attrOrDef = `${modeLabels[item.modeIndex] || 'Boson Mode'} at t`;
-    } else if (item.type === 'mm_op') {
-      typeBadge = badge('badge-warning', 'Multimode Operator', false);
-      dispCell = `<td style="color: var(--text-secondary);"><span class="cell-text">&ndash;</span></td>`;
-      if (item.mmKind === 'COP') {
-        attrOrDef = isDc ? 'MultimodeCOP: Σ a1 a2 (Down-conversion / FWM)' : 'MultimodeCOP: Σ a0 a1† (State Transfer)';
-      } else {
-        attrOrDef = isDc ? 'MultimodeNum2: Σ (1 + N1 + N2) (Down-conversion / FWM)' : 'MultimodeNum2: Σ (N1 - N0) (State Transfer)';
-      }
     } else if (item.type === 'named_expr') {
       typeBadge = item.assertion ? badge('badge-asserted', 'Asserted Expression') : badge('badge-gray', 'Saved Expression');
       dispCell = `<td style="text-align: center; color: var(--text-secondary);"><span class="cell-text">&ndash;</span></td>`;
@@ -82,16 +86,10 @@ function renderWorkspaceTable(ws) {
           : item.sourceInput;
         if (item.cascade) attrOrDef = `[Cascaded: further time ${item.cascade.symbol}]\n` + attrOrDef;
 
-        // Evaluate condition conflicts via propositional logic
-        const itemProc = itemProcess(item);
-        const isProcMismatch = (itemProc !== null && itemProc !== curProcess && itemHasDefaultOps(item));
-        const isSmMismatch = (item.single_mode === true && !isSingleMode);
-        const itemDeg = (item.degenerate === true);
-        const isDegMismatch = (item.single_mode === true && isSingleMode && itemDeg !== isDegenerate);
-
-        if (isProcMismatch || isSmMismatch || isDegMismatch) {
+        const { process: itemProc, singleMode: isSmMismatch, degeneracy: isDegMismatch } = presetConflicts(item);
+        if (itemProc || isSmMismatch || isDegMismatch) {
           tr.classList.add('row-danger');
-          if (isProcMismatch) {
+          if (itemProc) {
             const itemProcLabel = PROCESS_LABELS[itemProc] || itemProc;
             const curProcLabel = PROCESS_LABELS[curProcess] || curProcess;
             typeBadge += ` <span class="badge badge-danger" title="Created under ${itemProcLabel}, incompatible with current preset!">process conflict</span>`;
@@ -102,6 +100,7 @@ function renderWorkspaceTable(ws) {
             attrOrDef = `[WARNING: Single Mode Inconsistency]\nCreated under Single Mode (n_m=1), but current preset is Multimode.\n\n` + attrOrDef;
           }
           if (isDegMismatch) {
+            const itemDeg = item.degenerate === true;
             const lbl = d => (d ? 'Degenerate' : 'Non-degenerate');
             typeBadge += ` <span class="badge badge-danger" title="Created under ${lbl(itemDeg)} Single Mode, incompatible with the current ${lbl(isDegenerate)} Single Mode preset!">degeneracy conflict</span>`;
             attrOrDef = `[WARNING: Single-Mode Degeneracy Inconsistency]\nCreated under ${lbl(itemDeg)} Single Mode, but current preset is ${lbl(isDegenerate)} Single Mode.\n\n` + attrOrDef;
@@ -123,7 +122,12 @@ function renderWorkspaceTable(ws) {
       notesStr = item.notes ? `${escapeHtml(item.notes)}<br>${html}` : html;
       rowNote = [item.notes, ...removed].filter(Boolean).join('\n');
     }
-    attachRowTooltip(tr, attrOrDef, isWm ? 'click to view details or edit\nright-click for more options' : 'click to edit\nright-click for more options', rowNote);
+    if (!item.name) rowNote = [rowNote, 'The identifier has been given to another entry.'].filter(Boolean).join('\n');
+    const hint = item.preset ? 'click to view details or rename' : (isWm ? 'click to view details or edit' : 'click to edit');
+    attachRowTooltip(tr, attrOrDef, `${hint}\nright-click for more options`, rowNote);
+    const removeBtn = item.preset
+      ? `<button class="btn btn-secondary btn-sm" title="Hide this preset variable from the table (shown again from Preset Variables)" onclick="setPresetInTab('${item.id}', false)">Hide</button>`
+      : `<button class="btn btn-secondary btn-sm" style="color:var(--danger);" title="Delete this entry from the table" onclick="deleteItem('${item.id}', '${ws}')">Delete</button>`;
 
     tr.innerHTML = `
       <td class="cell-center">${typeBadge}</td>
@@ -132,8 +136,8 @@ function renderWorkspaceTable(ws) {
       <td><span class="cell-text">${notesStr}</span></td>
       <td class="cell-center">
         <div class="btn-group" style="justify-content: center; gap: 0.35rem; flex-wrap: nowrap;">
-          <button class="btn btn-secondary btn-sm" title="Insert identifier into expression input at cursor position" onclick="insertIntoInput('${inputId}', '${escapeHtml(item.name)}')">Insert</button>
-          <button class="btn btn-secondary btn-sm" style="color:var(--danger);" title="Delete this entry from the table" onclick="deleteItem('${item.id}', '${ws}')">Delete</button>
+          <button class="btn btn-secondary btn-sm" title="Insert identifier into expression input at cursor position" onclick="insertIntoInput('${inputId}', '${escapeHtml(item.name)}')"${item.name ? '' : ' disabled'}>Insert</button>
+          ${removeBtn}
         </div>
       </td>
     `;
@@ -167,7 +171,6 @@ function insertIntoInput(inputId, str) {
 
 const ITEM_DETAIL_TYPE_LABELS = {
   symbol: 'Commutative Symbol',
-  mm_op: 'Multimode Preset Operator',
   named_expr: 'Saved Expression (Named Variable)'
 };
 
@@ -179,6 +182,7 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
   const curDc = getWmDc();
   const curSingleMode = getWmSingleMode();
   const curDegenerate = getWmDegenerate();
+  const conflicts = presetConflicts(item);
   const curOrderRaw = parseInt(getWmOrderValue());
   const curOrder = isNaN(curOrderRaw) ? 1 : curOrderRaw;
   const curMismatch = getWmMismatch();
@@ -189,6 +193,9 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
   const editableOrderBadge = (leadOrd) =>
     `<span class="badge badge-gray badge-editable" title="Click text or badge to edit leading order" onclick="startLeadingOrderInlineEdit(event, '${item.id}', '${ws}')">${leadOrd} <span class="details-note" style="margin-left: 4px; font-size: 0.75rem;">✏️</span></span>`;
   const itemOrder = orderText(item.order);
+  // initial / evolved operators: the driving mode is of order -1
+  const isDrive = item.modeIndex === (curDc ? 0 : 2);
+  const modeLeadingOrder = `<span class="badge badge-gray">${isDrive ? -1 : 0}</span> <span class="details-note">${isDrive ? '(Strong driving mode)' : '(Weak signal/idler mode)'}</span>`;
 
   const rows = [];
   function addRow(label, htmlVal) {
@@ -203,11 +210,12 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
   // 1. Object Type / Class
   let typeDesc = item.assertion ? 'Asserted Expression (Named Variable)' : (ITEM_DETAIL_TYPE_LABELS[item.type] || '');
   if (item.type === 'operator') typeDesc = item.kind === 'boson' ? 'Boson Field Operator' : 'Fermion Field Operator';
+  else if (item.type === 'preset') typeDesc = item.modeIndex !== undefined ? 'Initial Operator (t = 0)' : 'Commutative Symbol';
   else if (item.type === 'evolved_op') typeDesc = (curProcess === 'fwm') ? 'Evolved Operator (Four-Wave Mixing)' : 'Evolved Operator (Three-Wave Mixing)';
   addRow('Object Type', `<strong>${escapeHtml(typeDesc)}</strong>`);
 
   // 2. Preset / Custom Origin
-  const isPreset = (item.type === 'evolved_op' || item.type === 'mm_op' || ['a_p', 'a_s', 'a_i', 'pm', 'nlc'].includes(item.name) || !!item.builtinKey);
+  const isPreset = !!item.preset || !!item.aliasOf || item.type === 'evolved_op' || !!item.builtinKey;
   addRow('Origin', isPreset ? '<span class="badge badge-info">Built-in</span>' : '<span class="badge badge-gray">User-defined</span>');
 
   if (item.type === 'named_expr' && item.sourceInput) {
@@ -222,7 +230,7 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
       + ` <span class="details-note">(preset order ${escapeHtml(String(cfg.order))}, read-only)</span>`);
     if (cfg.subs && Object.keys(cfg.subs).length) {
       const vals = Object.entries(cfg.subs).map(([k, v]) => `${katex.renderToString(`${(cfg.labels || {})[k] || k} = ${v}`, { throwOnError: false })}`);
-      addRow('Assigned Values', `${vals.join(', ')} <span class="details-note">(Plot Output)</span>`);
+      addRow('Assigned Values', `${vals.join(', ')} <span class="details-note">(Output Plot / Evaluation)</span>`);
     }
     if (cfg.cascade) {
       const phases = cfg.cascade.phases.map((ph, k) => `φ${SUB_DIGITS[k]} = ${ph || '0'}`).join(', ');
@@ -245,25 +253,20 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
       ? editableOrderBadge(itemOrder)
       : `<span class="badge badge-gray">${itemOrder}</span> <span class="details-note">(Exact Fermion)</span>`);
   } else if (item.type === 'evolved_op') {
-    let isStrong, leadOrd;
     if (curProcess === 'fwm') {
-      isStrong = (item.modeIndex === 0);
-      leadOrd = isStrong ? -1 : 0;
       // the FWM solution of order 1 is the highest available: pump up to order 2, weak fields up to 1
-      const evolvedAccuracy = isStrong ? FWM_EVOLVED_CAPS.strong : FWM_EVOLVED_CAPS.weak;
+      const evolvedAccuracy = isDrive ? FWM_EVOLVED_CAPS.strong : FWM_EVOLVED_CAPS.weak;
       const accCls = evolvedAccuracy < curOrder ? 'badge-warning' : 'badge-success';
       addRow('Accuracy (Order)', `<span class="badge ${accCls}">${evolvedAccuracy}</span> <span class="details-note">(auto-update (maximum ${evolvedAccuracy}))</span>`);
     } else {
-      isStrong = (curDc && item.modeIndex === 0) || (!curDc && item.modeIndex === 2);
-      leadOrd = isStrong ? -1 : 0;
-      const solverKey = `${curProcess}_${curMismatch}`;
-      const curSolLen = cachedSolverSolLens[solverKey] || 1;
-      addRow('Accuracy (Order)', `<span class="badge badge-info">${curSolLen + leadOrd - 1}</span>${AUTO_NOTE}`);
+      const curSolLen = cachedSolverSolLens[`${curProcess}_${curMismatch}`] || 1;
+      addRow('Accuracy (Order)', `<span class="badge badge-info">${curSolLen - isDrive - 1}</span>${AUTO_NOTE}`);
     }
-    addRow('Leading Order', `<span class="badge badge-gray">${leadOrd}</span> <span class="details-note">${isStrong ? '(Strong driving mode)' : '(Weak signal/idler mode)'}</span>`);
-  } else if (item.type === 'mm_op') {
+    addRow('Leading Order', modeLeadingOrder);
+  } else if (item.type === 'preset') {
     addRow('Accuracy (Order)', EXACT_BADGE);
-    addRow('Leading Order', '<span class="badge badge-gray">0</span>');
+    addRow('Leading Order', item.modeIndex === undefined
+      ? '<span class="badge badge-gray">0</span> <span class="details-note">(Built-in)</span>' : modeLeadingOrder);
   } else if (item.type === 'named_expr') {
     if (isOrder(item.order)) {
       addRow('Accuracy (Order)', orderValue(item.order) < curOrder
@@ -282,10 +285,9 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
       addRow('Mixing Type', ANY_BADGE);
     } else {
       const itemProc = itemProcess(item, curProcess);
-      const procLabel = PROCESS_LABELS[itemProc] || itemProc;
-      addRow('Mixing Type', `<span class="badge ${itemProc !== curProcess ? 'badge-danger' : 'badge-success'}">${procLabel}</span>`);
+      addRow('Mixing Type', `<span class="badge ${conflicts.process ? 'badge-danger' : 'badge-success'}">${PROCESS_LABELS[itemProc] || itemProc}</span>`);
     }
-  } else if (item.type === 'evolved_op' || item.type === 'mm_op') {
+  } else if (item.type === 'evolved_op') {
     addRow('Mixing Type', `<span class="badge badge-info">${PROCESS_LABELS[curProcess] || curProcess}</span>${AUTO_NOTE}`);
   } else {
     addRow('Mixing Type', ANY_BADGE);
@@ -299,7 +301,7 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
     const isDeg = isSm && (item.degenerate === true);
     const smLabel = smLabelOf(isSm, isDeg);
     let smBadge;
-    if (isSm && (!curSingleMode || isDeg !== curDegenerate)) {
+    if (conflicts.singleMode || conflicts.degeneracy) {
       smBadge = `<span class="badge badge-danger">${smLabel}</span>`;
     } else if (!isSm && curSingleMode) {
       smBadge = `<span class="badge badge-info">${smLabel}</span> <span class="details-note">(auto-convertible)</span>`;
@@ -307,10 +309,8 @@ function renderItemDetailsTable(item, tbodyEl, ws) {
       smBadge = `<span class="badge badge-success">${smLabel}</span>`;
     }
     addRow('Multi/Single Mode', smBadge);
-  } else if (item.type === 'evolved_op') {
+  } else if (item.type === 'evolved_op' || (item.type === 'preset' && item.modeIndex !== undefined)) {
     addRow('Multi/Single Mode', `<span class="badge badge-info">${smLabelOf(curSingleMode, curDegenerate)}</span>${AUTO_NOTE}`);
-  } else if (item.type === 'mm_op') {
-    addRow('Multi/Single Mode', `<span class="badge badge-info">Multimode</span>${AUTO_NOTE}`);
   } else {
     addRow('Multi/Single Mode', ANY_BADGE);
   }
@@ -353,7 +353,7 @@ function startLeadingOrderInlineEdit(event, itemId, ws) {
     if (committed) return;
     const parsed = save ? parseOrderInput(input.value) : null;
     if (save && parsed === null) {
-      showToast('Invalid order: enter an integer, a decimal or a fraction such as 1/2.');
+      showToast(INVALID_ORDER);
       if (!onBlur) return;
       save = false;
     }
@@ -443,19 +443,51 @@ function findDuplicateIndex(arr, name) {
   return arr.findIndex(x => x.name === name && (!activeEditItem || x.id !== activeEditItem.id));
 }
 
-// Overwrite arr[dupIndex] by a new entry (a new id: saved expressions referencing the old one keep
-// it) and drop the edited item if it is a different entry; returns the new entry
-function overwriteDuplicate(arr, dupIndex, data) {
-  arr[dupIndex] = { id: String(Date.now()), ...data };
-  if (activeEditItem && activeEditItem.id !== arr[dupIndex].id) {
-    const idxToRemove = arr.findIndex(x => x.id === activeEditItem.id);
-    if (idxToRemove !== -1) arr.splice(idxToRemove, 1);
-  }
-  return arr[dupIndex];
+// Adds a new entry at the place of the entry holding its name (index dupIndex), else at the end
+function insertEntry(arr, row, dupIndex) {
+  arr.splice(dupIndex !== -1 ? dupIndex : arr.length, 0, row);
+  vacateName(arr, row.name, row.id);
 }
 
-function confirmOverwrite(name) {
-  return confirm(`Identifier '${name}' already exists in the table. Do you want to overwrite its definition?`);
+// Updates the edited entry with fields, else adds fields as a new entry (see insertEntry); returns the entry
+function putEntry(arr, edited, fields, dupIndex) {
+  if (!edited) {
+    insertEntry(arr, fields, dupIndex);
+    return fields;
+  }
+  Object.assign(edited, fields);
+  vacateName(arr, edited.name, edited.id);
+  return edited;
+}
+
+const INVALID_ORDER = 'Invalid order: enter an integer, a decimal or a fraction such as 1/2.';
+
+// Leading order from a modal's order input when shown, else the current one (edited in place in the
+// details table); null (alerted) if invalid
+function readModalOrder(inputId, shown, current) {
+  const el = document.getElementById(inputId);
+  const order = el && shown ? parseOrderInput(el.value) : orderText(current);
+  if (order === null) alert(INVALID_ORDER);
+  return order;
+}
+
+function confirmOverwrite(name, tabName = '') {
+  return confirm(`Identifier '${name}' is already used in the ${tabName ? tabName + ' ' : ''}table. Give it to this entry? The other entry loses it.`);
+}
+
+// Renames a table entry; an entry holding the name gives it up after confirmation. Returns whether renamed
+async function renameEntry(ws, item, newName) {
+  if (newName === item.name) return true;
+  const err = await nameError(newName, ws);
+  if (err) {
+    alert(err);
+    return false;
+  }
+  const arr = getWorkspaceArray(ws);
+  if (arr.some(x => x.name === newName && x.id !== item.id) && !confirmOverwrite(newName)) return false;
+  vacateName(arr, newName, item.id);
+  item.name = newName;
+  return true;
 }
 
 async function saveSymbol() {
@@ -467,68 +499,68 @@ async function saveSymbol() {
   }
   const notes = document.getElementById('sym-notes').value.trim();
   const isWm = (activeWorkspace === 'tab3');
-  // leading order: from the modal's order input if present, otherwise the item's current order
-  // (edited in place in the details table)
-  const symOrderEl = document.getElementById('sym-order');
-  const symOrder = (symOrderEl && isWm) ? parseOrderInput(symOrderEl.value)
-    : orderText(activeEditItem && activeEditItem.order);
-  if (symOrder === null) {
-    alert('Invalid order: enter an integer, a decimal or a fraction such as 1/2.');
-    return;
-  }
+  const edited = activeEditItem;
+  const symOrder = readModalOrder('sym-order', isWm, edited && edited.order);
+  if (symOrder === null) return;
 
-  const ws = activeWorkspace;
+  const builtinKey = edited && edited.builtinKey;
+  const own = { objId: builtinKey || (edited && edited.objId) || null, ...flags };
+  if (builtinKey) own.builtinKey = builtinKey;
+  if (isWm) own.order = edited && isBuiltinSymbol(edited) ? orderText(edited.order) : symOrder;
+  if (await saveObjectRow(activeWorkspace, 'symbol', null, name, disp, notes, own)) closeModal('symbolModal');
+}
+
+// Saves the symbol / operator row of a modal (`own`: the fields of a new object or of the edited
+// one): a new row with the LaTeX of an object or preset of the same type (and kind) becomes another
+// identifier of it, an edited row cannot take the LaTeX of another object. Returns whether it was saved
+async function saveObjectRow(ws, type, kind, name, disp, notes, own) {
   const edited = activeEditItem;
   const chk = await checkSymbols(ws, [name], [disp]);
   if (chk.errors[0]) {
     alert(chk.errors[0]);
-    return;
+    return false;
   }
-  // one symbol object per LaTeX: a new symbol of an existing LaTeX is another name of that object
-  const other = findSymbolObject(ws, chk.keys[0], edited ? edited.objId : null);
-  if (edited && other) {
-    alert(`The LaTeX '${disp}' is that of the symbol '${other.name}': a symbol cannot take the LaTeX of another one.`);
-    return;
+  const other = objectOf(ws, chk.keys[0], chk.presets[0], edited ? edited.objId : null);
+  if (other && (edited || !canJoin(type, kind, other))) {
+    alert(latexTakenMessage(disp, other));
+    return false;
   }
-  if (!other && chk.presets[0]) {
-    alert(`'${disp}' is displayed as the preset symbol '${chk.presets[0]}'.`);
-    return;
+  if (edited) {
+    const norm = (f, v) => (SYMBOL_FLAG_KEYS.includes(f) ? !!v : f === 'order' ? orderText(v) : f === 'kind' ? v || 'boson' : v || '');
+    const next = { displayName: disp, ...own };
+    const changed = OBJECT_FIELDS[type].some(f => f in next && norm(f, next[f]) !== norm(f, edited[f]));
+    const msg = changed && usedEntryMessage(ws, edited);
+    if (msg) {
+      alert(msg);
+      return false;
+    }
   }
-
   const arr = getWorkspaceArray(ws);
   const dupIndex = findDuplicateIndex(arr, name);
-  let fields;
-  if (other) {
-    fields = symbolObjectFields(other);
+  if (dupIndex !== -1 && !confirmOverwrite(name)) return false;
+  const id = String(Date.now());
+  const oldClass = edited && !edited.builtinKey ? objectClass(ws, type, edited) : null;
+  if (other?.type === 'preset') {
+    insertEntry(arr, presetAliasRow(other, name, id, notes), dupIndex);
   } else {
-    const base = edited || (dupIndex !== -1 ? arr[dupIndex] : null);
-    const builtinKey = base && base.builtinKey;
-    fields = { objId: builtinKey || (edited && edited.objId) || null, displayName: disp, latexKey: chk.keys[0], ...flags };
-    if (builtinKey) fields.builtinKey = builtinKey;
-    if (isWm) fields.order = base && isBuiltinSymbol(base) ? orderText(base.order) : symOrder;
+    const fields = other ? objectFields(other) : { displayName: disp, latexKey: chk.keys[0], ...own };
+    const row = putEntry(arr, edited, edited ? { name, notes, ...fields } : { id, type, name, notes, ...fields }, dupIndex);
+    const cls = row.builtinKey ? null : objectClass(ws, type, row);
+    if (!other && (!row.objId || (oldClass && cls !== oldClass))) {
+      const objId = allocObjId(ws, cls);
+      if (row.objId) updateObject(ws, row.objId, { objId });
+      row.objId = objId;
+    }
+    if (!other) updateObject(ws, row.objId, Object.fromEntries(OBJECT_FIELDS[type].map(f => [f, fields[f]])));
   }
-  const objectPart = Object.fromEntries(SYMBOL_OBJECT_FIELDS.filter(f => fields[f] !== undefined).map(f => [f, fields[f]]));
-
-  let row;
-  if (dupIndex !== -1) {
-    if (!confirmOverwrite(name)) return;
-    row = overwriteDuplicate(arr, dupIndex, { type: 'symbol', name, notes, ...fields });
-  } else if (edited) {
-    row = Object.assign(edited, { name, notes, ...fields });
-  } else {
-    row = { id: String(Date.now()), type: 'symbol', name, notes, ...fields };
-    arr.push(row);
-  }
-  if (!row.objId) row.objId = `s${row.id}`;
-  if (!other) updateSymbolObject(ws, row.objId, objectPart);
-
   saveWorkspaceToStorage(ws);
-  closeModal('symbolModal');
   if (other) {
-    showToast(`'${name}' is another name of the symbol '${other.name}' (the same LaTeX); it takes its assumptions${isWm ? ' and order' : ''}.`, 5000);
-  } else if (dupIndex !== -1) {
-    showToast(`Symbol '${name}' overwritten successfully!`);
+    const isWm = ws === 'tab3';
+    const taken = type === 'symbol' ? `; it takes its assumptions${isWm ? ' and order' : ''}` : isWm ? '; it takes its order' : '';
+    showToast(`'${name}' is another identifier of the ${other.type === 'preset' ? 'preset ' : ''}${objectLabel(other)} `
+      + `'${other.name || other.preset}' (the same LaTeX)${other.type === 'preset' ? '' : taken}.`, 5000);
   }
+  return true;
 }
 
 function openOperatorModal(defaultKind, itemId, ws) {
@@ -565,51 +597,33 @@ async function saveOperator() {
   const name = document.getElementById('op-var-name').value.trim();
   const disp = document.getElementById('op-disp').value.trim() || name;
   const notes = document.getElementById('op-notes').value.trim();
-  const isWm = (activeWorkspace === 'tab3');
-  const hasOrder = isWm && kind === 'boson';
-  // leading order: from the modal's order input if present, otherwise the item's current order
-  // (edited in place in the details table)
-  const opOrderEl = document.getElementById('op-order');
-  const opOrder = (opOrderEl && hasOrder) ? parseOrderInput(opOrderEl.value)
-    : orderText(hasOrder && activeEditItem ? activeEditItem.order : null);
-  if (opOrder === null) {
-    alert('Invalid order: enter an integer, a decimal or a fraction such as 1/2.');
+  const ws = activeWorkspace;
+  const edited = activeEditItem;
+  const isEvolved = !!edited && edited.type === 'evolved_op';
+  const hasOrder = ws === 'tab3' && kind === 'boson' && !isEvolved;
+  const opOrder = readModalOrder('op-order', hasOrder, hasOrder && edited ? edited.order : null);
+  if (opOrder === null) return;
+
+  if (!isEvolved) {
+    const own = { objId: edited ? edited.objId : null, kind, order: hasOrder ? opOrder : undefined };
+    if (await saveObjectRow(ws, 'operator', kind, name, disp, notes, own)) closeModal('operatorModal');
     return;
   }
-
-  const nameErr = await nameError(name, activeWorkspace);
+  const nameErr = await nameError(name, ws);
   if (nameErr) {
     alert(nameErr);
     return;
   }
-
-  const arr = getWorkspaceArray(activeWorkspace);
-  const isEvolved = !!activeEditItem && activeEditItem.type === 'evolved_op';
-  const dupIndex = findDuplicateIndex(arr, name);
-  if (dupIndex !== -1) {
-    if (!confirmOverwrite(name)) return;
-    overwriteDuplicate(arr, dupIndex, isEvolved
-      ? { type: 'evolved_op', modeIndex: activeEditItem.modeIndex, name, displayName: disp, notes }
-      : { type: 'operator', kind, name, displayName: disp, notes, order: opOrder });
-    saveWorkspaceToStorage(activeWorkspace);
-    closeModal('operatorModal');
-    showToast(`Operator '${name}' overwritten successfully!`);
+  const msg = disp !== (edited.displayName || edited.name) && usedEntryMessage(ws, edited);
+  if (msg) {
+    alert(msg);
     return;
   }
-
-  if (activeEditItem) {
-    if (!isEvolved) {
-      activeEditItem.kind = kind;
-      if (hasOrder) activeEditItem.order = opOrder;
-    }
-    Object.assign(activeEditItem, { name, displayName: disp, notes });
-  } else {
-    const newOp = { id: String(Date.now()), type: 'operator', kind, name, displayName: disp, notes };
-    if (hasOrder) newOp.order = opOrder;
-    arr.push(newOp);
-  }
-
-  saveWorkspaceToStorage(activeWorkspace);
+  const arr = getWorkspaceArray(ws);
+  const dupIndex = findDuplicateIndex(arr, name);
+  if (dupIndex !== -1 && !confirmOverwrite(name)) return;
+  putEntry(arr, edited, { name, displayName: disp, notes }, dupIndex);
+  saveWorkspaceToStorage(ws);
   closeModal('operatorModal');
 }
 
@@ -693,12 +707,12 @@ function openSaveAnswerModal(ws) {
 
   let title, preview;
   if (activeWorkspace === 'tab1') {
-    if (!currentSingleModeLatex) {
+    if (!currentSingleMode.latex) {
       alert('Answer area has no evaluated single-mode result! Please compute an expression first.');
       return;
     }
     title = 'Import Single-Mode Result to Tab 2 as PF';
-    preview = { singleLatex: currentSingleModeLatex };
+    preview = { singleLatex: currentSingleMode.latex };
   } else if (wm) {
     if (!wmResult) {
       alert(wm.missing);
@@ -738,23 +752,42 @@ function openSaveAnswerModal(ws) {
   document.getElementById('saveAnswerModal').classList.add('active');
 }
 
-// Insert a named expression, or replace the entry of that name after confirmation. The entry always
-// gets a new definition id, so that a replaced definition stays in the built-in table while others
-// reference it. Returns the entry, or null if the user declined.
+// Inserts a named expression of a new definition id; an entry holding the name gives it up after
+// confirmation. Returns the entry, or null if the user declined.
 function upsertNamedItem(arr, name, fields, tabName = '') {
   const dupIndex = arr.findIndex(x => x.name === name);
-  if (dupIndex !== -1 && !confirm(`Identifier '${name}' already exists in the ${tabName ? tabName + ' ' : ''}table. Do you want to overwrite its definition?`)) {
-    return null;
-  }
+  if (dupIndex !== -1 && !confirmOverwrite(name, tabName)) return null;
   const entry = { id: String(Date.now()), type: 'named_expr', name, displayName: '', ...fields };
-  if (dupIndex !== -1) arr[dupIndex] = entry;
-  else arr.push(entry);
-
-  const where = tabName ? ` in ${tabName}` : '';
-  showToast(dupIndex !== -1
-    ? `Expression '${name}' overwritten successfully${where}!`
-    : `Expression successfully saved as variable '${name}'${where}!`);
+  insertEntry(arr, entry, dupIndex);
+  showToast(`Expression saved as variable '${name}'${tabName ? ` in ${tabName}` : ''}.`);
   return entry;
+}
+
+// Saves a result whose input is the identifier of a table entry as a further identifier of that entry
+// (symbol, operator, preset or saved expression). Returns whether saved
+function saveIdentifier(ws, target, name, notes) {
+  const arr = getWorkspaceArray(ws);
+  if (target.name === name) {
+    alert(`'${name}' is already the identifier of this entry.`);
+    return false;
+  }
+  const dupIndex = arr.findIndex(x => x.name === name);
+  if (dupIndex !== -1 && !confirmOverwrite(name)) return false;
+  const id = String(Date.now());
+  let row;
+  if (target.type === 'named_expr') {
+    row = { ...deepClone(target), id, name, notes };
+    const stored = storedObject(target.id);
+    if (stored) keepStoredObjects({ [id]: stored });
+  } else if (target.type === 'preset' || target.type === 'evolved_op') {
+    row = presetAliasRow(target.aliasOf ? presetRow(target.aliasOf) : target, name, id, notes);
+  } else {
+    row = { id, type: target.type, name, notes, ...objectFields(target) };
+  }
+  insertEntry(arr, row, dupIndex);
+  saveWorkspaceToStorage(ws);
+  showToast(`'${name}' is another identifier of '${target.name}'.`);
+  return true;
 }
 
 async function saveAnswerExpression() {
@@ -768,32 +801,24 @@ async function saveAnswerExpression() {
   }
 
   if (activeWorkspace === 'tab1') {
-    const type = document.getElementById('sm-type').value;
-    const opName = document.getElementById('sm-name').value.trim() || (type === 'boson' ? 'a' : 'c');
-    // Same exponent tokens as the backend; the creation-first product is Pat(dag(op), ...)
-    const exps = document.getElementById('sm-exponents').value.match(/[a-zA-Z][a-zA-Z0-9_]*|\d+/g) || [];
-    const opArg = document.getElementById('sm-first-op').value === 'creation' ? `dag(${opName})` : opName;
-    const smSource = exps.every(x => /^0+$/.test(x)) ? '1' : `Pat(${opArg}, ${exps.join(', ')})`;
-
-    // the operator and the exponent letters (nonnegative integers) missing from the Tab 2 table are created
+    // the product as the backend built it; its operator and unknown exponents (nonnegative
+    // integers) missing from the Tab 2 table are created
+    const { source: smSource, operator: opName, kind: type, unknowns } = currentSingleMode.pat;
     const missing = n => !tableItems.some(x => x.name === n);
-    const letters = smSource === '1' ? [] : [...new Set(exps.filter(x => !/^\d+$/.test(x)))].filter(missing);
-    const opErr = missing(opName) ? await nameError(opName, 'tab2') : '';
-    const syms = opErr ? { rows: [] } : await newSymbolRows('tab2', letters.map(n => ({
-      name: n, displayName: n, isReal: false, isInteger: true, isNonnegative: true, isPositive: false,
-      notes: 'Exponent of a single-mode result' })));
-    if (opErr || syms.error) {
-      alert(`Cannot import '${opErr ? opName : syms.name}' to the Tab 2 table: ${opErr || syms.error}`);
+    const specs = [
+      ...(missing(opName) ? [{ type: 'operator', kind: type, name: opName, displayName: opName, notes: '' }] : []),
+      ...unknowns.filter(missing).map(n => ({ name: n, displayName: n, isReal: false, isInteger: true,
+        isNonnegative: true, isPositive: false, notes: 'Exponent of a single-mode result' }))];
+    const res = await newObjectRows('tab2', specs);
+    if (res.error) {
+      alert(`Cannot import '${res.name || opName}' to the Tab 2 table: ${res.error}`);
       return;
     }
-    const created = syms.rows.map(r => r.row);
-    if (missing(opName)) {
-      created.unshift({ id: `${Date.now()}_op`, type: 'operator', kind: type, name: opName, displayName: opName, notes: '' });
-    }
+    const created = res.rows.map(r => r.row);
     const entry = upsertNamedItem(tableItems, name, {
       sourceInput: smSource,
       refs: namedRefs(smSource, [...tableItems, ...created]),
-      latex: currentSingleModeLatex,
+      latex: currentSingleMode.latex,
       notes: notes
     }, 'Tab 2');
     if (!entry) return;
@@ -807,6 +832,14 @@ async function saveAnswerExpression() {
   const wm = WM_SAVE_SOURCES[activeWorkspace];
   const ws = wm ? 'tab3' : activeWorkspace;
   const arr = getWorkspaceArray(ws);
+  // an input that is the identifier of an entry (not asserted, no cascaded stage) gives it a further identifier
+  const res = wm && wm.result();
+  const source = ((wm ? res.sourceInput : currentPfSourceInput) || '').trim();
+  const target = (!wm || (!wm.asserted && !res.ctx?.cascade)) && source && arr.find(x => x.name === source);
+  if (target) {
+    if (saveIdentifier(ws, target, name, notes)) closeModal('saveAnswerModal');
+    return;
+  }
   let entry, resultId;
   if (wm) {
     const r = wm.result();
@@ -843,13 +876,10 @@ async function saveAnswerExpression() {
   }
   if (!entry) return;
 
-  // The backend keeps the evaluated object under the new definition id
+  // The backend keeps the evaluated object under the new definition id; the browser its stored object
   try {
-    await fetch('/api/variable/save', {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ result_id: resultId, id: entry.id })
-    });
+    const res = await postJson('/api/variable/save', { result_id: resultId, id: entry.id }, 'Saving failed');
+    if (res.stored) keepStoredObjects({ [entry.id]: res.stored });
   } catch (_) {}
 
   saveWorkspaceToStorage(ws);
@@ -862,7 +892,9 @@ function openRenameModal(itemId, ws) {
   if (!item) return;
   activeEditItem = item;
   document.getElementById('rename-input').value = item.name;
-  document.getElementById('rename-notes').value = item.notes || '';
+  const notesEl = document.getElementById('rename-notes');
+  notesEl.value = item.notes || '';
+  notesEl.readOnly = !!item.preset;
 
   const srcGroup = document.getElementById('rename-source-group');
   const srcInput = document.getElementById('rename-source-input');
@@ -893,7 +925,7 @@ function openRenameModal(itemId, ws) {
 
   const title = document.getElementById('renameModalTitle');
   if (title) {
-    title.textContent = item.type === 'named_expr' ? 'View Definition & Edit Expression' : 'Edit Identifier & Notes';
+    title.textContent = item.preset ? 'Preset Variable' : (item.type === 'named_expr' ? 'View Definition & Edit Expression' : 'Edit Identifier & Notes');
   }
 
   toggleDetailsGroup('rename-details-group', 'rename-details-body', activeWorkspace === 'tab3');
@@ -901,26 +933,14 @@ function openRenameModal(itemId, ws) {
 }
 
 async function applyRename() {
-  if (!activeEditItem) return;
+  const item = activeEditItem, ws = activeWorkspace;
+  if (!item) return;
   const newName = document.getElementById('rename-input').value.trim();
   const newNotes = document.getElementById('rename-notes').value.trim();
-  const nameErr = await nameError(newName, activeWorkspace);
-  if (nameErr) {
-    alert(nameErr);
-    return;
-  }
-  const arr = getWorkspaceArray(activeWorkspace);
-  const dupIndex = arr.findIndex(x => x.name === newName && x.id !== activeEditItem.id);
-  if (dupIndex !== -1) {
-    const doOverwrite = confirm(`Identifier '${newName}' already exists in the table. Do you want to overwrite it with this renamed item?`);
-    if (!doOverwrite) return;
-    arr.splice(dupIndex, 1);
-  }
-  activeEditItem.name = newName;
-  activeEditItem.notes = newNotes;
-  saveWorkspaceToStorage(activeWorkspace);
+  if (!await renameEntry(ws, item, newName)) return;
+  if (!item.preset) item.notes = newNotes;
+  saveWorkspaceToStorage(ws);
   closeModal('renameModal');
-  showToast(`Updated '${newName}' successfully!`);
 }
 
 function editItem(id, ws) {
@@ -928,7 +948,9 @@ function editItem(id, ws) {
   activeWorkspace = ws || 'tab2';
   const item = getWorkspaceArray(activeWorkspace).find(x => x.id === id);
   if (!item) return;
-  if (item.type === 'symbol') {
+  if (item.preset) {
+    openRenameModal(id, activeWorkspace);
+  } else if (item.type === 'symbol') {
     openSymbolModal(id, activeWorkspace);
   } else if (item.type === 'operator' || item.type === 'evolved_op') {
     openOperatorModal(null, id, activeWorkspace);
@@ -942,14 +964,9 @@ function deleteItem(id, ws) {
   const isWm = (activeWorkspace === 'tab3');
   const item = getWorkspaceArray(activeWorkspace).find(x => x.id === id);
   if (!item) return;
-
-  if (isWm && (item.type === 'evolved_op' || ['a_p', 'a_s', 'a_i'].includes(item.name))) {
-    const confirmed = confirm(
-      `Warning: '${item.name}' is an essential base operator for Wave Mixing calculations.\n` +
-      `Are you sure you want to delete it?\n` +
-      `(Note: You can recover it anytime using the "Restore Base Solutions" button).`
-    );
-    if (!confirmed) return;
+  if (item.preset) {
+    setPresetInTab(id, false);
+    return;
   }
 
   if (isWm) {
@@ -959,4 +976,103 @@ function deleteItem(id, ws) {
   }
   saveWorkspaceToStorage(activeWorkspace);
   showToast(`'${item.name}' deleted.`);
+}
+
+// ----------------------------------------------------
+// Preset Variables of Tab 3
+// ----------------------------------------------------
+const collapsedPresetGroups = new Set();
+
+function openPresetModal() {
+  renderPresetTable();
+  openModal('presetModal');
+}
+
+function setPresetInTab(id, show) {
+  const item = wmTableItems.find(x => x.id === id);
+  if (!item) return;
+  item.offTab = !show;
+  saveWorkspaceToStorage('tab3');
+}
+
+function renderPresetTable() {
+  const body = document.getElementById('presetTableBody');
+  if (!body) return;
+  body.innerHTML = '';
+  for (const [group, keys] of WM_PRESET_GROUPS) {
+    const collapsed = collapsedPresetGroups.has(group);
+    const head = document.createElement('tr');
+    head.className = 'preset-group-row';
+    head.innerHTML = `<td colspan="4"><button type="button" class="preset-group-toggle" aria-expanded="${!collapsed}">`
+      + `<span class="preset-caret">${collapsed ? '▸' : '▾'}</span>${group}</button></td>`;
+    head.querySelector('button').onclick = () => {
+      if (collapsed) collapsedPresetGroups.delete(group);
+      else collapsedPresetGroups.add(group);
+      renderPresetTable();
+    };
+    body.appendChild(head);
+    if (collapsed) continue;
+
+    for (const item of keys.map(presetRow).filter(Boolean)) {
+      const tr = document.createElement('tr');
+      tr.className = 'preset-row';
+      tr.innerHTML = `
+        <td class="preset-name"><span class="cell-text"><strong>${escapeHtml(item.name)}</strong></span></td>
+        <td><span class="cell-text">${item.displayName ? katexInline(item.displayName) : '&ndash;'}</span></td>
+        <td><span class="cell-text">${escapeHtml(item.notes || '')}</span></td>
+        <td class="cell-center">
+          <div class="btn-group" style="justify-content: center; gap: 0.35rem; flex-wrap: nowrap;">
+            <button class="btn btn-secondary btn-sm" title="Insert identifier into expression input at cursor position"${item.name ? '' : ' disabled'}>Insert</button>
+            <button class="btn btn-secondary btn-sm">${item.offTab ? 'Show in Tab' : 'Hide in Tab'}</button>
+          </div>
+        </td>`;
+      const [insertBtn, tabBtn] = tr.querySelectorAll('button');
+      insertBtn.onclick = () => insertIntoInput('wm-input', item.name);
+      tabBtn.onclick = () => setPresetInTab(item.id, !!item.offTab);
+
+      // a double click on the identifier renames in place instead of opening the details
+      let clickTimer = null;
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('button, input')) return;
+        clearTimeout(clickTimer);
+        clickTimer = setTimeout(() => editItem(item.id, 'tab3'), 250);
+      });
+      tr.querySelector('.preset-name').addEventListener('dblclick', (e) => {
+        clearTimeout(clickTimer);
+        startPresetInlineRename(e.currentTarget, item);
+      });
+      attachRowTooltip(tr, '', 'click to view details or rename\ndouble-click the identifier to rename', item.name ? '' : 'The identifier has been given to another entry.');
+      body.appendChild(tr);
+    }
+  }
+}
+
+function startPresetInlineRename(td, item) {
+  if (td.querySelector('input')) return;
+  hideRowTooltip();
+  window.getSelection()?.removeAllRanges();
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'inline-rename-input';
+  input.spellcheck = false;
+  input.value = item.name;
+  td.replaceChildren(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  async function finish(save) {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (save && name && await renameEntry('tab3', item, name)) saveWorkspaceToStorage('tab3');
+    else renderPresetTable();
+  }
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      finish(e.key === 'Enter');
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
 }

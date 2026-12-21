@@ -5,7 +5,7 @@ The Hamiltonian is H = ħχ (a_1 a_2 a_0† + a_1† a_2† a_0) with pump a_0, 
 (a_p, a_s, a_i). Two of the three inputs are strong (perturbative order -1) and one is weak
 (order 0); χ is of order 1, so that the elliptic argument u = χ t sqrt(L) is of order 0.
 
-Method (see the "Two strong inputs" section of cas_qwm_documentation.md):
+Method (see the "Two strong inputs" section of cas_qwm_docs/other_models.md):
 
 1. Conservation laws. M_s = N_s + N_p, M_i = N_i + N_p and H' are conserved, so every field obeys
    a closed second-order Heisenberg equation in which only conserved operators and the field

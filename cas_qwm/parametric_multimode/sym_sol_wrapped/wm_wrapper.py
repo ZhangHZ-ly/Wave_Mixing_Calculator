@@ -393,10 +393,12 @@ class WMWrapper:
             try:
                 return {k: nv for k, v in e.items() if (nv := v.apply(f, on_npf))}
             except (TypeError, AttributeError):
-                try:
-                    return {k: nv for k, v in e.items() if (nv := f(v))}
-                except (TypeError, AttributeError):
-                    return f(e)
+                pass
+            try:
+                return {k: nv for k, v in e.items() if (nv := f(v))}
+            except (TypeError, AttributeError):
+                pass
+            return f(e)
 
         res = (_apply_node(self.dict_repr) if self.b_left is None
                else {b: dv for b, d in self.dict_repr.items()
@@ -558,20 +560,21 @@ class WMWrapper:
     def eval_coherent(self, order: int = 0, alpha=None) -> 'WMWrapper':
         """
         Evaluates this WMWrapper under coherent state assertion for the strong driving field,
-        with the coherent amplitude `alpha` (default: the symbol alpha_0 for dc, alpha_2 for fc).
+        with the coherent amplitude `alpha` (default: the symbol alpha_0 for dc, alpha_2 for fc),
+        up to `order`, but not beyond the accuracy order of this WMWrapper.
         """
         p = self.processor
         if alpha is None:
             alpha = alpha_0 if p.dc else alpha_2
         sub_dict = {p.nd.name: alpha}
+        acc = min(self.order, order)
 
         def _cohr_dict(d: dict) -> dict:
             return {
                 k: cp for k, v in d.items()
-                if (cp := p.pe.cohr_pf(v, sub_dict, order))
+                if (cp := p.pe.cohr_pf(v, sub_dict, acc))
             }
 
-        acc = min(self.order, order)
         if self.b_left is None:
             return WMWrapper(p, _cohr_dict(self.dict_repr), None, acc, False)
         res = {b: cd for b, d in self.dict_repr.items() if (cd := _cohr_dict(d))}

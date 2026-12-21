@@ -65,8 +65,8 @@ function updateWmModeTag() {
 function getWmCascadeSymbol() {
   const chk = document.getElementById('wm-cascade');
   if (!chk || !chk.checked) return null;
-  // An empty box falls back to the default 't' (shown as placeholder)
-  return (document.getElementById('wm-cascade-symbol')?.value || '').trim() || 't';
+  // An empty box falls back to the time t (its identifier shown as placeholder)
+  return (document.getElementById('wm-cascade-symbol')?.value || '').trim() || presetName('t') || 't';
 }
 
 // The cascade time box is always editable; it only takes effect while the checkbox is ticked
@@ -101,7 +101,7 @@ function readWmCascade() {
 // Creates the symbols of the cascaded system missing from the table (name = display text): a
 // nonnegative commutative symbol for the cascade time, real commutative symbols for the phases that
 // the backend accepts as new identifiers (the others are numbers, or left for the backend to report);
-// a name displayed as an existing symbol becomes another name of it
+// a name displayed as an existing symbol becomes another identifier of it
 async function ensureCascadeSymbol(cascade) {
   if (!cascade) return;
   const specs = [];
@@ -112,15 +112,15 @@ async function ensureCascadeSymbol(cascade) {
     specs.push({ name, displayName: name, isReal: !nonnegative, isInteger: false, isNonnegative: nonnegative,
                  isPositive: false, order: '0', notes });
   };
-  if (cascade.name !== 't') add(cascade.name, true, 'Further evolution time of the cascaded system');
+  if (cascade.name !== (presetName('t') || 't')) add(cascade.name, true, 'Further evolution time of the cascaded system');
   cascade.phases.forEach((ph, k) => add(ph.text, false, `Phase of a_${k} in the cascaded system`));
   if (!specs.length) return;
-  const { rows } = await newSymbolRows('tab3', specs, true);
+  const { rows } = await newObjectRows('tab3', specs, true);
   const created = [];
   for (const { row, alias } of rows) {
     if (wmTableItems.some(x => x.name === row.name)) continue;
     wmTableItems.push(row);
-    created.push(alias ? `'${row.name}' (another name of '${alias.name}')`
+    created.push(alias ? `'${row.name}' (another identifier of '${alias.name || alias.preset}')`
       : `${row.isNonnegative ? 'nonnegative' : 'real'} '${row.name}'`);
   }
   if (!created.length) return;
@@ -149,22 +149,6 @@ async function resultLatex(r, useGain, useExp) {
     r[key] = (await postJson('/api/wave_mixing/assert/exp', { result_id: r.result_id, use_gain: useGain }, 'Exponential form failed')).latex;
   }
   return r[key];
-}
-
-function showOutputLatex(output, latex) {
-  output.innerHTML = '';
-  output.classList.remove('error');
-  renderMath(latex, output);
-}
-
-function showOutputError(output, msg) {
-  output.classList.add('error');
-  output.textContent = msg;
-}
-
-function showOutputNote(output, text) {
-  output.classList.remove('error');
-  output.innerHTML = `<span style="color: var(--text-secondary);">${escapeHtml(text)}</span>`;
 }
 
 function setGainToggleLabel(btnId, useGain) {
@@ -307,7 +291,7 @@ function cascadeConfig(cascade) {
 }
 
 function buildWmRequest(input, ctx, useGain, extra = {}) {
-  const { symbols, operators, mmOperators, namedExprs } = extractWorkspaceDefinitions('tab3');
+  const { symbols, operators, namedExprs } = extractWorkspaceDefinitions('tab3');
   const cascade = cascadeConfig(ctx.cascade);
   return {
     text: input,
@@ -319,7 +303,6 @@ function buildWmRequest(input, ctx, useGain, extra = {}) {
     degenerate: ctx.isDegenerate,
     symbols,
     operators,
-    mm_operators: mmOperators,
     named_expressions: namedExprs,
     ...(cascade ? { cascade_symbol: cascade.symbol, cascade_phases: cascade.phases } : {}),
     ...extra
@@ -383,6 +366,7 @@ function switchWmSubTab(subTabId) {
                   'wm-sub-plot': 'subtab-btn-plot' }[subTabId];
   const btn = btnId && document.getElementById(btnId);
   if (btn) btn.classList.add('active');
+  sessionStorage.setItem('qc_wm_subtab', subTabId);
   onPlotSubTab(subTabId);
   if (subTabId === 'wm-sub-assertions') updateAssertLabels();
 }

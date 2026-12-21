@@ -11,6 +11,73 @@ function switchTab(tabId) {
 
   const activeBtn = Array.from(document.querySelectorAll('.tab-btn')).find(b => b.getAttribute('onclick').includes(tabId));
   if (activeBtn) activeBtn.classList.add('active');
+  sessionStorage.setItem('qc_tab', tabId);
+}
+
+// Help modal (Introduction, Tab Guidance, Instructions): sections of static/help.html, loaded at the first
+// opening; links '#help:<section>' or '#help:<section>/<element id>' open another section
+const HELP_SETS = {
+  intro: { title: 'Introduction', tabs: [['intro', '']] },
+  guide: { title: 'Tab Guidance', tabs: [['tab-single', 'Single Mode'], ['tab-pf', 'Quantum Expression'], ['tab-wm', 'WM Evolution']] },
+  ins: { title: 'Instructions', tabs: [['ins-tables', 'Defined Expressions'], ['ins-assert', 'Input State Assertions'], ['ins-plot', 'Output Plot / Evaluation']] }
+};
+let helpLoaded = null;
+
+function openHelp(set, section, anchor) {
+  section ||= set === 'guide' ? (document.querySelector('.panel.active')?.id || 'tab-wm') : HELP_SETS[set].tabs[0][0];
+  openModal('helpModal');
+  helpLoaded ??= fetch('/static/help.html').then(r => r.ok ? r.text() : Promise.reject()).then(text => {
+    const body = document.getElementById('help-body');
+    body.innerHTML = text;
+    renderStaticMath(body);
+    body.addEventListener('click', onHelpClick);
+  });
+  helpLoaded.then(() => showHelp(section, anchor), () => {
+    helpLoaded = null;
+    closeModal('helpModal');
+    showToast('The documentation could not be loaded.');
+  });
+}
+
+function showHelp(section, anchor) {
+  const set = Object.keys(HELP_SETS).find(k => HELP_SETS[k].tabs.some(([id]) => id === section));
+  if (!set) return;
+  const { title, tabs } = HELP_SETS[set];
+  document.getElementById('help-title').textContent = title;
+  const bar = document.getElementById('help-tabs');
+  bar.hidden = tabs.length < 2;
+  bar.innerHTML = tabs.length < 2 ? '' : tabs.map(([id, label]) =>
+    `<button class="modal-tab-btn help-tab-btn${id === section ? ' active' : ''}" onclick="showHelp('${id}')">${label}</button>`).join('');
+  const body = document.getElementById('help-body');
+  body.querySelectorAll('.help-section').forEach(s => { s.hidden = s.dataset.help !== section; });
+  body.scrollTop = 0;
+  const target = anchor && body.querySelector(`#${CSS.escape(anchor)}`);
+  if (target) {
+    const panel = target.closest('.help-panel');
+    if (panel) showHelpPanel(panel.id);
+    target.scrollIntoView({ block: 'start' });
+  }
+}
+
+// Tables of a section switched by buttons (.help-panel-btn[data-panel])
+function showHelpPanel(id) {
+  const panel = document.getElementById(id);
+  const group = panel.parentElement;
+  group.querySelectorAll(':scope > .help-panel').forEach(p => { p.hidden = p !== panel; });
+  group.querySelectorAll(':scope > .help-panel-tabs .help-panel-btn').forEach(b => b.classList.toggle('active', b.dataset.panel === id));
+}
+
+function onHelpClick(e) {
+  const btn = e.target.closest('.help-panel-btn');
+  if (btn) {
+    showHelpPanel(btn.dataset.panel);
+    return;
+  }
+  const link = e.target.closest('a[href^="#help:"]');
+  if (!link) return;
+  e.preventDefault();
+  const [section, anchor] = link.getAttribute('href').slice(6).split('/');
+  showHelp(section, anchor);
 }
 
 // Toast helper
@@ -48,6 +115,22 @@ function renderMath(latex, el) {
 }
 
 // Inline KaTeX HTML of a LaTeX text (the escaped text while KaTeX is not loaded)
+function showOutputLatex(output, latex) {
+  output.innerHTML = '';
+  output.classList.remove('error');
+  renderMath(latex, output);
+}
+
+function showOutputError(output, msg) {
+  output.classList.add('error');
+  output.textContent = msg;
+}
+
+function showOutputNote(output, text) {
+  output.classList.remove('error');
+  output.innerHTML = `<span style="color: var(--text-secondary);">${escapeHtml(text)}</span>`;
+}
+
 function katexInline(tex) {
   return typeof katex !== 'undefined' ? katex.renderToString(tex, { throwOnError: false }) : escapeHtml(tex);
 }
@@ -61,14 +144,20 @@ function setBadge(id, text, cls) {
 }
 
 // POST a JSON body and return the parsed response; throws with the backend detail on failure
+// Posts a request; saved expressions the backend asks for (status 409) are sent again with their
+// stored objects, and the stored objects it returns are kept
 async function postJson(url, body, errorMsg) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || errorMsg);
+  const post = b => fetch(url, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(b) });
+  let res = await post(body);
+  let data = await res.json();
+  if (res.status === 409 && data.detail?.missing && body.named_expressions) {
+    const missing = new Set(data.detail.missing);
+    res = await post({ ...body, named_expressions: body.named_expressions.map(ne =>
+      missing.has(ne.id) ? { ...ne, stored: storedObject(ne.id) } : ne) });
+    data = await res.json();
+  }
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : errorMsg);
+  if (data.stored) keepStoredObjects(data.stored);
   return data;
 }
 
@@ -476,13 +565,15 @@ function showContextMenu(e, item, ws) {
   hideRowTooltip();
   activeWorkspace = ws || 'tab2';
   const inputId = (activeWorkspace === 'tab3') ? 'wm-input' : 'pf-input';
-  const editLabel = (activeWorkspace === 'tab3') ? 'Edit / View Details' : 'Edit';
+  const editLabel = item.preset ? 'View Details / Rename' : (activeWorkspace === 'tab3' ? 'Edit / View Details' : 'Edit');
   const menu = document.getElementById('contextMenu');
   menu.innerHTML = `
     <button onclick="editItem('${item.id}', '${activeWorkspace}')">${editLabel}</button>
-    <button onclick="insertIntoInput('${inputId}', '${item.name}')">Insert into Input</button>
+    <button onclick="insertIntoInput('${inputId}', '${item.name}')"${item.name ? '' : ' disabled'}>Insert into Input</button>
     <div class="context-menu-divider"></div>
-    <button class="danger" onclick="deleteItem('${item.id}', '${activeWorkspace}')">Delete</button>
+    ${item.preset
+      ? `<button onclick="setPresetInTab('${item.id}', false)">Hide from Table</button>`
+      : `<button class="danger" onclick="deleteItem('${item.id}', '${activeWorkspace}')">Delete</button>`}
   `;
 
   menu.style.display = 'block';

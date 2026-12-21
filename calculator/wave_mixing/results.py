@@ -11,11 +11,13 @@ from sympy.core.singleton import S
 from sympy.functions.elementary.exponential import exp
 
 from ..common import display_latex, keep_result
-from .parsing import WMEvalContext, as_order, order_text
-from .transforms import compute_val_leading_order
+from ..stored import pack, unpack
+from .entries import get_wm_solver
+from .orders import as_order, order_text
+from .parsing import WMEvalContext
 
-__all__ = ['WM_VARIABLES', 'saved_wrapper', 'save_wm_variable', 'RESULTS', 'record_result',
-           'save_result_variable', 'exp_latex']
+__all__ = ['WM_VARIABLES', 'saved_wrapper', 'save_wm_variable', 'pack_wm', 'unpack_wm', 'RESULTS',
+           'record_result', 'save_result_variable', 'exp_latex']
 
 # saved Tab 3 expressions by definition id
 WM_VARIABLES: Dict[str, WMWrapper] = {}
@@ -41,6 +43,25 @@ def save_wm_variable(def_id: str, val: Any, solver: WMSolver, order: Any = None)
     return w
 
 
+_SOLVER_KEYS = (('twm_dc', False), ('twm_dc', True), ('twm_fc', False), ('twm_fc', True), ('fwm', False))
+
+
+def pack_wm(w: WMWrapper) -> str:
+    """Stored form of a saved expression (see calculator.stored)."""
+    k = next(k for k, key in enumerate(_SOLVER_KEYS) if get_wm_solver(*key).processor is w.processor)
+    return pack((k, w.dict_repr, w.b_left, w.order))
+
+
+def unpack_wm(text: str) -> WMWrapper:
+    """Saved expression of its stored form (ValueError if invalid)."""
+    data = unpack(text)
+    if not (isinstance(data, tuple) and len(data) == 4 and data[0] in range(len(_SOLVER_KEYS))
+            and isinstance(data[1], dict) and data[2] in (None, True, False)):
+        raise ValueError('Invalid stored expression')
+    k, dr, b_left, order = data
+    return WMWrapper(get_wm_solver(*_SOLVER_KEYS[k]).processor, dr, b_left, order, truncate=False)
+
+
 def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order: int,
                   use_gain: bool) -> Dict[str, Any]:
     """
@@ -53,9 +74,8 @@ def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order:
     res_order = order if val_t.is_exact else min(val_t.order, order)
     latex_t = display_latex(val_t.expr, ctx.disp_subs)
     latex_g = display_latex(val_g.expr, ctx.disp_subs)
-    try:
-        leading_order = compute_val_leading_order(val_t, s, ctx.proc)
-    except Exception:
+    leading_order = val_t.lo  # a vanishing result: order 0
+    if leading_order is S.Infinity:
         leading_order = S.Zero
     # with the orders of the evaluation (a copy of its PE without caches), set again when saved
     rid = keep_result(RESULTS, {'val_t': val_t, 'val_g': val_g, 'solver': s, 'order': res_order,

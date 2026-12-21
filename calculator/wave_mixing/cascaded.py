@@ -5,7 +5,8 @@ carrying an optional real phase phi_k (a_k -> exp(i phi_k) a_k(t_c); the multimo
 phases of their two modes, i.e. the phases are assumed to be the same for all the modes of a field).
 """
 from __future__ import annotations
-from collections import defaultdict
+import threading
+from collections import OrderedDict
 from typing import Any, Dict, Tuple
 
 from cas_qwm.parametric_multimode import WMWrapper, cascade
@@ -17,15 +18,24 @@ from sympy.core.symbol import Dummy, Symbol
 from sympy.core.sympify import sympify
 from sympy.functions.elementary.exponential import exp
 
-from ..common import is_valid_variable_name, symbol_object
-from .parsing import WMEvalContext, builtin_symbol_key, parse_number
+from ..common import is_valid_variable_name, lru_put, symbol_object
+from .entries import builtin_symbol_key
+from .parsing import WMEvalContext, parse_number
 
 __all__ = ['tc', 'evo_cache', 'cascade_evolve', 'resolve_cascade_symbol', 'resolve_cascade_phase',
            'cascade_stage']
 
 tc = Dummy('t_c', dummy_index=1, real=True)  # further evolution time of the cascaded stage (fixed index)
-# {(solver, phases, degenerate): cache of cas_qwm cascade}
-evo_cache = defaultdict(dict)
+# {(solver, phases, degenerate): cache of cas_qwm cascade}, the least recently used dropped beyond _EVO_CAP
+evo_cache: 'OrderedDict[tuple, dict]' = OrderedDict()
+_EVO_CAP = 16
+_evo_lock = threading.Lock()
+
+
+def _evo_cache(key: tuple) -> dict:
+    with _evo_lock:
+        c = evo_cache.get(key)
+        return lru_put(evo_cache, key, {} if c is None else c, _EVO_CAP)
 
 
 def cascade_evolve(ctx: WMEvalContext, order: int, phases=(S.Zero, S.Zero, S.Zero)) -> WMWrapper:
@@ -46,7 +56,7 @@ def cascade_evolve(ctx: WMEvalContext, order: int, phases=(S.Zero, S.Zero, S.Zer
         return tuple(w.apply(lambda e, f=exp(I * ph): e * f, on_npf=True) if ph != 0 else w
                      for w, ph in zip(ws, phases))
 
-    return cascade(ctx.val, sol, order, t=tc, cache=evo_cache[(s, phases, degenerate)])
+    return cascade(ctx.val, sol, order, t=tc, cache=_evo_cache((s, phases, degenerate)))
 
 
 def _user_symbol(name: str, ctx: WMEvalContext, label: str) -> Symbol:
@@ -54,11 +64,11 @@ def _user_symbol(name: str, ctx: WMEvalContext, label: str) -> Symbol:
     The user-defined commutative symbol `name` of the table; names of built-in parameters, other
     preset objects and defined expressions / operators, and names not in the table are rejected.
     """
-    for sym_def in ctx.symbols:
-        if (sym_def.get('name') or '').strip() == name:
-            if builtin_symbol_key(sym_def):
-                raise ValueError(f"{label} '{name}' conflicts with a built-in parameter.")
-            return symbol_object(sym_def)
+    kind, d = ctx.entries.get(name, (None, None))
+    if kind == 'symbol':
+        if builtin_symbol_key(d):
+            raise ValueError(f"{label} '{name}' conflicts with a built-in parameter.")
+        return symbol_object(d)
     if name in ctx.local_dict:
         raise ValueError(f"{label} '{name}' conflicts with a preset object or a defined expression / operator.")
     raise ValueError(f"{label} '{name}' is not defined: add it to the table as a commutative symbol.")
@@ -70,7 +80,7 @@ def resolve_cascade_symbol(name: str, ctx: WMEvalContext) -> Expr:
     (see _user_symbol).
     """
     name = (name or '').strip()
-    if name == 't':
+    if getattr(ctx.local_dict.get(name), '_is_t', False):
         return t_
     valid, err_msg = is_valid_variable_name(name)
     if not valid:

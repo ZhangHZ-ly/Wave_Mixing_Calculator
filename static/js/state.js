@@ -10,7 +10,7 @@ const CLIENT_ID = localStorage.getItem('qc_client_id') || (() => {
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID };
 
 // Global State
-let currentSingleModeLatex = '';
+let currentSingleMode = { latex: '' };  // last Tab 1 result: latex and pat (Tab 2 import)
 let currentPfLatex = '';
 let currentPfRemainderLatex = '';
 // Source input of the last successful Tab 2 calculation (saved with its result)
@@ -46,9 +46,19 @@ function itemHasDefaultOps(item) {
   return item.hasDefaultOps === true;
 }
 
-// Built-in parametric symbols (nlc, pm, the coherent amplitudes) have fixed orders
+// Conflicts of a Tab 3 entry with the current preset: its process (if it has the default modes), single mode, degeneracy
+function presetConflicts(item) {
+  const sm = getWmSingleMode(), itemSm = item.single_mode === true, itemProc = itemProcess(item);
+  return {
+    process: itemProc !== null && itemProc !== getWmProcess() && itemHasDefaultOps(item) ? itemProc : null,
+    singleMode: itemSm && !sm,
+    degeneracy: itemSm && sm && (item.degenerate === true) !== getWmDegenerate(),
+  };
+}
+
+// Built-in parametric symbols (nlc, pm, the coherent amplitudes) and their other names have fixed orders
 function isBuiltinSymbol(item) {
-  return !!item.builtinKey || ['nlc', 'pm'].includes(item.name);
+  return !!item.builtinKey;
 }
 
 // Coherent amplitudes of the Tab 3 assertions (built-in symbols): drive alpha_j, seeded weak mode beta_j
@@ -59,13 +69,10 @@ const WM_AMPLITUDE_ROWS = [
   ['beta_1', '\\beta_1', 'Coherent amplitude of a seeded mode a_1'],
   ['beta_2', '\\beta_2', 'Coherent amplitude of a seeded mode a_2 (down-conversion, four-wave mixing)']
 ].map(([key, disp, notes], k) => ({
-  id: `c${8 + k}`, type: 'symbol', builtinKey: key, objId: key, name: key, displayName: disp,
+  id: `c${8 + k}`, type: 'symbol', preset: key, builtinKey: key, objId: key, name: key, displayName: disp,
   isReal: false, isInteger: false, isNonnegative: false, isPositive: false, notes
 }));
 
-function isPmItem(item) {
-  return item.builtinKey === 'pm' || (item.type === 'symbol' && item.name === 'pm');
-}
 
 function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -73,27 +80,60 @@ function deepClone(obj) {
 
 // Default interactive table entries for Tab 2
 const DEFAULT_TABLE_ITEMS = [
-  { id: '1', type: 'operator', kind: 'boson', name: 'a', displayName: 'a', notes: 'Default boson mode' },
-  { id: '2', type: 'operator', kind: 'fermion', name: 'c', displayName: 'c', notes: 'Default fermion mode' },
+  { id: '1', type: 'operator', kind: 'boson', objId: 'o1', name: 'a', displayName: 'a', notes: 'Default boson mode' },
+  { id: '2', type: 'operator', kind: 'fermion', objId: 'o2', name: 'c', displayName: 'c', notes: 'Default fermion mode' },
   { id: '3', type: 'symbol', name: 'x', displayName: 'x', isReal: true, isInteger: false, isNonnegative: false, isPositive: false, notes: 'Default real parameter' }
 ];
 
-// Default interactive table entries for Tab 3 (from parametric.py)
+// Default entries of Tab 3: the preset variables (`preset`: their key), some of them out of the table
+// (`offTab`: listed only under Preset Variables)
 const DEFAULT_WM_TABLE_ITEMS = [
-  { id: 'c1', type: 'symbol', builtinKey: 'nlc', objId: 'nlc', name: 'nlc', displayName: '\\chi', isReal: true, isInteger: false, isNonnegative: true, isPositive: false, notes: 'Nonlinear coupling coefficient' },
-  { id: 'c2', type: 'symbol', builtinKey: 'pm', objId: 'pm', name: 'pm', displayName: '\\Delta k', isReal: true, isInteger: false, isNonnegative: false, isPositive: false, notes: 'Phase mismatch' },
-  { id: 'c3', type: 'evolved_op', modeIndex: 0, name: 'a_p', displayName: 'a_0', notes: 'Evolved pump operator at time t' },
-  { id: 'c4', type: 'evolved_op', modeIndex: 1, name: 'a_s', displayName: 'a_1', notes: 'Evolved signal operator at time t' },
-  { id: 'c5', type: 'evolved_op', modeIndex: 2, name: 'a_i', displayName: 'a_2', notes: 'Evolved idler operator at time t' },
-  { id: 'c6', type: 'mm_op', mmKind: 'COP', name: 'A', displayName: '', notes: 'Multimode canonical operator (MultimodeCOP)' },
-  { id: 'c7', type: 'mm_op', mmKind: 'Num2', name: 'N_t', displayName: '', notes: 'Multimode number operator (MultimodeNum2)' },
-  ...WM_AMPLITUDE_ROWS
+  { id: 'c1', type: 'symbol', preset: 'nlc', builtinKey: 'nlc', objId: 'nlc', name: 'nlc', displayName: '\\chi', isReal: true, isInteger: false, isNonnegative: true, isPositive: false, notes: 'Nonlinear coupling coefficient' },
+  { id: 'c2', type: 'symbol', preset: 'pm', builtinKey: 'pm', objId: 'pm', name: 'pm', displayName: '\\Delta k', isReal: true, isInteger: false, isNonnegative: false, isPositive: false, notes: 'Phase mismatch', offTab: true },
+  { id: 'c3', type: 'evolved_op', preset: 'a_p', modeIndex: 0, name: 'a_p', displayName: 'a_0', notes: 'Evolved pump operator at time t' },
+  { id: 'c4', type: 'evolved_op', preset: 'a_s', modeIndex: 1, name: 'a_s', displayName: 'a_1', notes: 'Evolved signal operator at time t' },
+  { id: 'c5', type: 'evolved_op', preset: 'a_i', modeIndex: 2, name: 'a_i', displayName: 'a_2', notes: 'Evolved idler operator at time t' },
+  ...WM_AMPLITUDE_ROWS,
+  ...[['t', 't', 'Evolution time'], ['g', 'g', 'Parametric gain'], ['n_m', 'n_m', 'Number of mode pairs']].map(([key, disp, notes], k) => (
+    { id: `c${13 + k}`, type: 'preset', preset: key, name: key, displayName: disp, notes, offTab: true })),
+  ...['pump', 'signal', 'idler'].map((field, k) => (
+    { id: `c${16 + k}`, type: 'preset', preset: `a_${k}`, modeIndex: k, name: `a_${k}`, displayName: `a_${k}`, notes: `Input ${field} operator at t = 0`, offTab: true }))
 ];
+
+// Categories of the preset variables (by their keys), as listed under Preset Variables
+const WM_PRESET_GROUPS = [
+  ['Basic Symbols', ['t', 'g', 'n_m', 'nlc', 'pm']],
+  ['Initial Operators', ['a_0', 'a_1', 'a_2']],
+  ['Evolving Operators', ['a_p', 'a_s', 'a_i']],
+  ['Assertion Symbols', ['alpha_0', 'alpha_2', 'beta_0', 'beta_1', 'beta_2']]
+];
+
+function presetRow(key) {
+  return wmTableItems.find(x => x.preset === key) || null;
+}
+
+// Current identifier of a preset variable ('' if another entry has taken it)
+function presetName(key) {
+  return presetRow(key)?.name ?? key;
+}
+
+// Gives up `name` for the entry `keepId`: a further identifier of a preset or of a symbol / operator with
+// another named row is removed, any other entry holding the name keeps its row with an empty identifier
+function vacateName(arr, name, keepId) {
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const x = arr[i];
+    if (!name || x.name !== name || x.id === keepId) continue;
+    const alias = !!x.aliasOf || (!x.preset && OBJECT_FIELDS[x.type]
+      && arr.some(y => y !== x && y.type === x.type && y.objId === x.objId && y.name));
+    if (alias) arr.splice(i, 1);
+    else x.name = '';
+  }
+}
 
 // Built-in tables of the saved-expression definitions ({ id: entry }), independent of the display
 // order: a definition overwritten or deleted in the table is kept while another definition
-// references it (`refs`: name in its source input -> id of the definition it referred to); so is a
-// symbol they reference (sent to the backend as hidden, bound only in those definitions)
+// references it (`refs`: name in its source input -> id of the entry it referred to); so is any
+// other entry they reference (sent to the backend as hidden, found only by those definitions)
 let tableDefs = JSON.parse(localStorage.getItem('qc_table_defs_en') || '{}');
 let wmTableDefs = JSON.parse(localStorage.getItem('qc_wm_table_defs_en') || '{}');
 
@@ -101,8 +141,8 @@ function getWorkspaceDefs(ws) {
   return (ws === 'tab3') ? wmTableDefs : tableDefs;
 }
 
-// Definitions of the table's saved expressions together with the definitions (saved expressions,
-// symbols) they reference (transitively); referenced table entries in their current state
+// Definitions of the table's saved expressions together with the entries they reference
+// (transitively); referenced table entries in their current state
 function reachableDefs(items, defs) {
   const byId = Object.fromEntries(items.map(x => [x.id, x]));
   const out = {};
@@ -113,7 +153,7 @@ function reachableDefs(items, defs) {
   while (stack.length) {
     const id = stack.pop();
     const def = byId[id] ? deepClone(byId[id]) : defs[id];
-    if (out[id] || !def || !['named_expr', 'symbol'].includes(def.type)) continue;
+    if (out[id] || !def) continue;
     out[id] = def;
     stack.push(...Object.values(def.refs || {}));
   }
@@ -132,42 +172,146 @@ function removedRefs(item, items) {
     .map(([name]) => name);
 }
 
-// Symbol objects: the table rows of one symbol (its names) share `objId` (the backend's symbol
-// object) and its LaTeX, assumptions and order; `latexKey`, the backend's normalized LaTeX, finds
-// the object of a LaTeX (one object per LaTeX)
-const SYMBOL_OBJECT_FIELDS = ['displayName', 'latexKey', 'isReal', 'isInteger', 'isNonnegative', 'isPositive', 'order'];
+// Stored objects of the saved expressions (from the backend, by definition id): sent back when the
+// backend no longer holds an expression, which is then rebuilt from it instead of its source input
+const STORED_PREFIX = 'qc_obj_';
 
-// Symbol rows of a workspace's table and the hidden symbols (left the table, still referenced)
-function symbolEntries(ws) {
-  const isWm = ws === 'tab3';
-  const items = isWm ? wmTableItems : tableItems;
-  const ids = new Set(items.map(x => x.id));
-  const hidden = Object.values(isWm ? wmTableDefs : tableDefs).filter(d => d.type === 'symbol' && !ids.has(d.id));
-  return [...items.filter(x => x.type === 'symbol'), ...hidden];
+function storedObject(id) {
+  return localStorage.getItem(STORED_PREFIX + id);
 }
 
-// A symbol row of the object of a LaTeX key (other than `exceptObjId`), or null
-function findSymbolObject(ws, key, exceptObjId = null) {
-  return symbolEntries(ws).find(x => x.latexKey === key && x.objId !== exceptObjId) || null;
-}
-
-// Fields of a symbol row taken over by another name of its object
-function symbolObjectFields(row) {
-  const out = { objId: row.objId, builtinKey: row.builtinKey };
-  for (const f of SYMBOL_OBJECT_FIELDS) out[f] = row[f];
-  if (!out.builtinKey) delete out.builtinKey;
-  return out;
-}
-
-// Sets fields of a symbol object on all its rows (and hidden definitions)
-function updateSymbolObject(ws, objId, fields) {
-  for (const row of symbolEntries(ws)) {
-    if (row.objId === objId) Object.assign(row, fields);
+function keepStoredObjects(map) {
+  for (const [id, text] of Object.entries(map || {})) {
+    try {
+      localStorage.setItem(STORED_PREFIX + id, text);
+    } catch (e) {
+      console.error('Storage full: the stored object of a saved expression is not kept.', e);
+    }
   }
 }
 
-// Backend check of new names and symbol display texts of a workspace:
-// { errors (per name, '' if valid), keys (LaTeX keys per text), presets (preset symbol of each key, '' if none) }
+// Drops the stored objects of the definitions no table references any more
+function pruneStoredObjects() {
+  const ids = new Set([tableItems, wmTableItems, Object.values(tableDefs), Object.values(wmTableDefs)]
+    .flatMap(arr => arr.filter(x => x.type === 'named_expr').map(x => x.id)));
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith(STORED_PREFIX) && !ids.has(key.slice(STORED_PREFIX.length))) localStorage.removeItem(key);
+  }
+}
+
+// Base objects (symbols and operators): the table rows of one object (its identifiers) share `objId`
+// (the backend's object) and its fields; `latexKey`, the backend's normalized LaTeX, finds the object
+// of a LaTeX (one object per LaTeX)
+const SYMBOL_FLAG_KEYS = ['isReal', 'isInteger', 'isNonnegative', 'isPositive'];
+const OBJECT_FIELDS = {
+  symbol: ['displayName', 'latexKey', ...SYMBOL_FLAG_KEYS, 'order'],
+  operator: ['displayName', 'latexKey', 'kind', 'order'],
+};
+
+// 'symbol' or 'operator' of a base object or preset row, else null
+function objectType(row) {
+  if (row.type === 'preset') return row.modeIndex !== undefined ? 'operator' : 'symbol';
+  return OBJECT_FIELDS[row.type] ? row.type : null;
+}
+
+function objectLabel(row) {
+  return objectType(row) === 'operator' ? `${row.kind || 'boson'} operator` : 'symbol';
+}
+
+// Whether a new row of `type` (an operator of `kind`) can be another identifier of the object of `row`
+function canJoin(type, kind, row) {
+  return objectType(row) === type && (type !== 'operator' || (row.kind || 'boson') === kind);
+}
+
+function latexTakenMessage(disp, row) {
+  return `The LaTeX '${disp}' is that of the ${objectLabel(row)} '${row.name || row.preset || row.aliasOf}'.`;
+}
+
+// Symbol and operator rows of a workspace's table and the hidden ones (left the table, still referenced)
+function objectEntries(ws) {
+  const isWm = ws === 'tab3';
+  const items = isWm ? wmTableItems : tableItems;
+  const ids = new Set(items.map(x => x.id));
+  const hidden = Object.values(isWm ? wmTableDefs : tableDefs).filter(d => OBJECT_FIELDS[d.type] && !ids.has(d.id));
+  return [...items.filter(x => OBJECT_FIELDS[x.type]), ...hidden];
+}
+
+// Fields of a row taken over by another identifier of its object
+function objectFields(row) {
+  const out = { objId: row.objId };
+  for (const f of ['builtinKey', ...OBJECT_FIELDS[row.type]]) if (row[f] !== undefined) out[f] = row[f];
+  return out;
+}
+
+// Backend object names of the custom objects: `_<class>_<n>`, the class set by the type, assumptions or
+// kind and (Tab 3) order, `n` counted per workspace and class and never reused, so that the objects of
+// different browsers created alike are the same backend object (sharing its cached results)
+const OBJ_SEQ_KEY = 'qc_obj_seq';
+
+function objectClass(ws, type, row) {
+  let cls = type === 'operator' ? ((row.kind || 'boson') === 'boson' ? 'bos' : 'fer')
+    : row.isPositive ? 'pos' : row.isNonnegative ? 'nn' : row.isInteger ? 'int' : row.isReal ? 're' : 'c';
+  const order = ws === 'tab3' && !(type === 'operator' && cls === 'fer') ? orderText(row.order) : '0';
+  if (order !== '0') cls += `_o${order.replace(/-/g, 'm').replace(/\W/g, '_')}`;
+  return cls;
+}
+
+function allocObjId(ws, cls) {
+  const seq = JSON.parse(localStorage.getItem(OBJ_SEQ_KEY) || '{}');
+  const own = seq[ws] || (seq[ws] = {});
+  const re = new RegExp(`^_${cls}_(\\d+)$`);
+  const used = objectEntries(ws).map(r => +(re.exec(r.objId || '') || [0, 0])[1]);
+  const n = Math.max(own[cls] || 0, ...used) + 1;
+  own[cls] = n;
+  localStorage.setItem(OBJ_SEQ_KEY, JSON.stringify(seq));
+  return `_${cls}_${n}`;
+}
+
+// Identifiers of the saved expressions (table rows and kept definitions) referring to the entries `ids`
+function savedUsers(ws, ids) {
+  const items = getWorkspaceArray(ws);
+  const defs = { ...getWorkspaceDefs(ws), ...Object.fromEntries(items.map(x => [x.id, x])) };
+  return Object.values(defs).filter(d => d.type === 'named_expr' && Object.values(d.refs || {}).some(id => ids.has(id)))
+    .map(d => (items.find(x => x.id === d.id)?.name ? `'${d.name}'` : 'an unnamed one'));
+}
+
+// Message refusing a change other than the identifier and notes of an entry used by saved expressions ('' if unused)
+function usedEntryMessage(ws, row) {
+  const ids = new Set(row.objId ? objectEntries(ws).filter(r => r.objId === row.objId).map(r => r.id) : [row.id]);
+  const users = [...new Set(savedUsers(ws, ids))];
+  return users.length ? `'${row.name || row.displayName}' is used by the saved expression${users.length > 1 ? 's' : ''} ${users.join(', ')}: `
+    + 'only its identifier and notes can be changed.' : '';
+}
+
+// Row of a further identifier of a preset without symbol row (t, g, n_m, the initial operators)
+function presetAliasRow(preset, name, id, notes) {
+  const row = { id, type: 'preset', aliasOf: preset.preset, name, displayName: preset.displayName, notes: notes || preset.notes };
+  if (preset.modeIndex !== undefined) row.modeIndex = preset.modeIndex;
+  return row;
+}
+
+// Row (or preset row) of the object displayed by the LaTeX key `key` or as the preset `presetKey`,
+// other than the object `exceptObjId`, or null
+function objectOf(ws, key, presetKey, exceptObjId = null) {
+  const preset = presetKey && ws === 'tab3' ? presetRow(presetKey) : null;
+  return objectEntries(ws).find(x => x.latexKey === key && x.objId !== exceptObjId)
+    || (preset && !(exceptObjId && preset.objId === exceptObjId) ? preset : null);
+}
+
+// Sets fields of an object on all its rows (and hidden definitions); undefined fields are removed
+function updateObject(ws, objId, fields) {
+  for (const row of objectEntries(ws)) {
+    if (row.objId !== objId) continue;
+    for (const [k, v] of Object.entries(fields)) {
+      if (v === undefined) delete row[k];
+      else row[k] = v;
+    }
+  }
+}
+
+// Backend check of new names and display texts of a workspace:
+// { errors (per name, '' if valid), keys (LaTeX keys per text), presets (preset of each key, '' if none) }
 async function checkSymbols(ws, names, latex = []) {
   try {
     const data = await postJson('/api/names/check',
@@ -178,40 +322,43 @@ async function checkSymbols(ws, names, latex = []) {
   }
 }
 
-// Rows for new symbols [{ name, displayName, flags, order, notes }] of a workspace (not added): a
-// display whose LaTeX belongs to a symbol object makes the row another name of it (with its LaTeX,
-// assumptions and order). Returns { rows: [{ row, alias }], error (and the name of the spec at fault) };
-// with `skipInvalid`, the specs the backend refuses are left out instead
-async function newSymbolRows(ws, specs, skipInvalid = false) {
+// Rows for new symbols and operators [{ type ('symbol' default), name, displayName, flags or kind,
+// order, notes }] of a workspace (not added): a display whose LaTeX belongs to an object or preset of
+// the same type (and kind) makes the row another identifier of it (with its fields). Returns
+// { rows: [{ row, alias }], error (and the name of the spec at fault) }; with `skipInvalid`, the
+// specs refused are left out instead
+async function newObjectRows(ws, specs, skipInvalid = false) {
   const chk = await checkSymbols(ws, specs.map(s => s.name), specs.map(s => s.displayName || s.name));
   if (chk.failure) return { rows: [], error: chk.failure };
   const rows = [];
   for (const [k, spec] of specs.entries()) {
-    if (chk.errors[k]) {
-      if (skipInvalid) continue;
-      return { rows: [], error: chk.errors[k], name: spec.name };
-    }
+    const type = spec.type || 'symbol';
+    const disp = spec.displayName || spec.name;
     const id = `${Date.now()}_${k}`;
     const key = chk.keys[k];
-    const other = findSymbolObject(ws, key) || rows.map(r => r.row).find(r => r.latexKey === key) || null;
-    if (!other && chk.presets[k]) {
+    const other = rows.map(r => r.row).find(r => r.latexKey === key) || objectOf(ws, key, chk.presets[k]);
+    const error = chk.errors[k] || (other && !canJoin(type, spec.kind || 'boson', other) ? latexTakenMessage(disp, other) : '');
+    if (error) {
       if (skipInvalid) continue;
-      return { rows: [], name: spec.name,
-        error: `'${spec.displayName || spec.name}' is displayed as the preset symbol '${chk.presets[k]}'.` };
+      return { rows: [], error, name: spec.name };
     }
-    const row = { ...spec, id, type: 'symbol', displayName: spec.displayName || spec.name };
-    Object.assign(row, other ? symbolObjectFields(other) : { objId: `s${id}`, latexKey: key });
+    if (other?.type === 'preset') {
+      rows.push({ row: presetAliasRow(other, spec.name, id, spec.notes), alias: other });
+      continue;
+    }
+    const row = { ...spec, id, type, displayName: disp };
+    Object.assign(row, other ? objectFields(other) : { objId: allocObjId(ws, objectClass(ws, type, row)), latexKey: key });
     rows.push({ row, alias: other });
   }
   return { rows, error: '' };
 }
 
-// Gives every symbol row of the tables (and hidden definitions) its object id, display and LaTeX key
-async function syncSymbolKeys() {
+// Gives every symbol and operator row of the tables (and hidden definitions) its object id, display and LaTeX key
+async function syncObjectKeys() {
   for (const ws of ['tab2', 'tab3']) {
-    const rows = symbolEntries(ws);
+    const rows = objectEntries(ws);
     rows.forEach(r => {
-      if (!r.objId) r.objId = r.builtinKey || `s${r.id}`;
+      if (!r.objId) r.objId = r.builtinKey || allocObjId(ws, objectClass(ws, r.type, r));
       if (!r.displayName) r.displayName = r.name;
     });
     const missing = rows.filter(r => !r.latexKey);
@@ -224,44 +371,73 @@ async function syncSymbolKeys() {
   }
 }
 
-// Built-in amplitude rows missing from the Tab 3 table (a custom symbol of the name becomes the built-in one)
-function insertWmAmplitudeRows() {
-  for (const def of WM_AMPLITUDE_ROWS) {
-    if (wmTableItems.some(x => x.builtinKey === def.builtinKey)) continue;
-    const row = wmTableItems.find(x => x.name === def.name && x.type === 'symbol');
-    if (row) Object.assign(row, { builtinKey: def.builtinKey, objId: def.objId, latexKey: undefined });
-    else if (!wmTableItems.some(x => x.name === def.name)) wmTableItems.push(deepClone(def));
+// Marks the preset rows of tables saved before the presets had their key, and adds the missing presets
+// out of the table (with an empty identifier if their name is taken)
+function ensureWmPresets() {
+  const free = x => !x.preset;
+  for (const def of DEFAULT_WM_TABLE_ITEMS) {
+    const own = presetRow(def.preset);
+    if (own) {
+      // the presets keep their general definitions
+      if (def.builtinKey) for (const f of SYMBOL_FLAG_KEYS) own[f] = def[f];
+      continue;
+    }
+    let row = wmTableItems.find(x => free(x) && x.id === def.id && x.type === def.type);
+    if (!row && def.type === 'evolved_op') row = wmTableItems.find(x => free(x) && x.type === 'evolved_op' && x.modeIndex === def.modeIndex);
+    if (!row && def.builtinKey) {
+      row = wmTableItems.find(x => free(x) && x.type === 'symbol' && x.name === def.name && (!x.builtinKey || x.builtinKey === def.builtinKey))
+        || wmTableItems.find(x => free(x) && x.builtinKey === def.builtinKey);
+      if (row && !row.builtinKey) Object.assign(row, { builtinKey: def.builtinKey, objId: def.objId, latexKey: undefined });
+    }
+    if (row) {
+      row.preset = def.preset;
+      if (def.builtinKey) for (const f of SYMBOL_FLAG_KEYS) row[f] = def[f];
+      continue;
+    }
+    row = { ...deepClone(def), offTab: true };
+    if (wmTableItems.some(x => x.name === def.name)) row.name = '';
+    wmTableItems.push(row);
   }
 }
 
 let tableItems = JSON.parse(localStorage.getItem('qc_table_items_en') || 'null');
-if (!tableItems || !tableItems.length) {
-  tableItems = deepClone(DEFAULT_TABLE_ITEMS);
-  saveTableItemsToStorage();
+if (!tableItems || !tableItems.length) tableItems = deepClone(DEFAULT_TABLE_ITEMS);
+let wmTableItems = JSON.parse(localStorage.getItem('qc_wm_table_items_en') || 'null');
+if (!wmTableItems || !wmTableItems.length) wmTableItems = deepClone(DEFAULT_WM_TABLE_ITEMS);
+// the multimode presets A, N_t of former tables are no longer entries
+wmTableItems = wmTableItems.filter(x => x.type !== 'mm_op');
+for (const [id, d] of Object.entries(wmTableDefs)) if (d.type === 'mm_op') delete wmTableDefs[id];
+ensureWmPresets();
+saveTableItemsToStorage();
+saveWmTableItemsToStorage();
+
+// Custom operators of tables saved before the operators had their object ids: the backend drops
+// the expressions it holds with the former operator objects
+for (const ws of ['tab2', 'tab3']) {
+  const rows = [...(ws === 'tab3' ? wmTableItems : tableItems), ...Object.values(getWorkspaceDefs(ws))]
+    .filter(x => x.type === 'operator' && !x.objId);
+  rows.forEach(x => { x.objId = `o${x.id}`; });
+  if (rows.length) {
+    saveWorkspaceToStorageOnly(ws);
+    clearSavedVariables(ws);
+  }
 }
 
-let wmTableItems = JSON.parse(
-  localStorage.getItem('qc_wm_table_items_en') || 'null'
-);
-if (!wmTableItems || !wmTableItems.length) {
-  wmTableItems = deepClone(DEFAULT_WM_TABLE_ITEMS);
-  saveWmTableItemsToStorage();
-}
-
-// Unified definition extractor for backend evaluation endpoints
+// Definitions of a workspace's entries for the backend: the table entries and those left the table
+// but referenced by saved expressions (`hidden`, also the entries without identifier: found only by
+// the saved expressions referencing them, by id)
 function extractWorkspaceDefinitions(ws) {
   const isWm = (ws === 'tab3');
   const items = isWm ? wmTableItems : tableItems;
-
-  // symbols that left the table but are referenced by saved expressions first, so that a table
-  // symbol of the same name takes precedence
   const inTable = new Set(items.map(x => x.id));
-  const hidden = Object.values(getWorkspaceDefs(ws)).filter(d => d.type === 'symbol' && !inTable.has(d.id));
-  const symbols = [...hidden, ...items.filter(x => x.type === 'symbol')].map(s => ({
-    id: s.id,
-    hidden: !inTable.has(s.id),
+  // entries left the table first, so that a table entry of the same name takes precedence
+  const entries = [...Object.values(getWorkspaceDefs(ws)).filter(d => !inTable.has(d.id)), ...items];
+  const head = x => ({ id: x.id, hidden: !inTable.has(x.id) || !x.name });
+
+  const symbols = entries.filter(x => x.type === 'symbol').map(s => ({
+    ...head(s),
     obj_id: s.objId || null,
-    name: s.name,
+    name: s.name || `_${String(s.id).replace(/\W/g, '_')}`,
     display_name: s.displayName || s.name,
     is_real: !!s.isReal,
     is_integer: !!s.isInteger,
@@ -271,38 +447,25 @@ function extractWorkspaceDefinitions(ws) {
     builtin_key: s.builtinKey || null
   }));
 
-  const operators = items.filter(x => x.type === 'operator' || x.type === 'evolved_op').map(op => {
+  const operators = entries.filter(x => ['operator', 'evolved_op', 'preset'].includes(x.type)).map(op => {
+    const base = { ...head(op), type: op.type, name: op.name || '' };
     if (op.type === 'operator') {
-      return {
-        type: 'operator',
-        kind: op.kind || 'boson',
-        name: op.name,
-        display_name: op.displayName || op.name,
-        order: orderText(op.order)
-      };
-    } else {
-      return {
-        type: 'evolved_op',
-        kind: 'boson',
-        name: op.name,
-        display_name: op.displayName || op.name,
-        mode_index: op.modeIndex
-      };
+      const kind = op.kind || 'boson';
+      return { ...base, kind, obj_id: op.objId || null, display_name: op.displayName || op.name,
+        order: kind === 'boson' ? orderText(op.order) : '0' };
     }
+    return { ...base, key: op.preset || op.aliasOf || null, mode_index: op.type === 'evolved_op' ? op.modeIndex : null,
+      display_name: op.displayName || op.name };
   });
 
-  const mmOperators = isWm ? items.filter(x => x.type === 'mm_op').map(mm => ({
-    name: mm.name,
-    mm_kind: mm.mmKind
-  })) : [];
-
   // all definitions of the built-in table; only those in the table carry their name
-  const visible = Object.fromEntries(items.filter(x => x.type === 'named_expr').map(x => [x.id, x]));
+  const visible = Object.fromEntries(items.filter(x => x.type === 'named_expr' && x.name).map(x => [x.id, x]));
   const namedExprs = Object.values({ ...getWorkspaceDefs(ws), ...visible }).filter(ne => ne.type === 'named_expr').map(ne => ({
     id: ne.id,
     name: visible[ne.id] ? ne.name : null,
     source_input: ne.sourceInput,
     refs: ne.refs || {},
+    has_stored: storedObject(ne.id) !== null,
     order: orderText(ne.order, null),
     leading_order: orderText(ne.leadingOrder),
     assertion: ne.assertion || null,
@@ -313,7 +476,7 @@ function extractWorkspaceDefinitions(ws) {
     has_default_ops: itemHasDefaultOps(ne)
   }));
 
-  return { symbols, operators, mmOperators, namedExprs };
+  return { symbols, operators, namedExprs };
 }
 
 // Perturbative orders are stored and exchanged with the backend as exact text ('-2', '1/2'),
@@ -422,14 +585,11 @@ function saveWorkspaceToStorage(ws) {
   (WORKSPACE_TABLES[ws] || WORKSPACE_TABLES.tab2).save();
 }
 
-// Drops the saved expressions the backend keeps for this browser's Tab 2 / Tab 3 table
-async function clearSavedVariables(ws) {
+// Drops the saved expressions the backend keeps for this browser's Tab 2 / Tab 3 table, except the
+// definitions `keep` (also called while the page loads, before ui.js: plain fetch)
+async function clearSavedVariables(ws, keep = []) {
   try {
-    const res = await fetch('/api/variables/clear', {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ workspace: ws })
-    });
+    const res = await fetch('/api/variables/clear', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ workspace: ws, keep }) });
     if (!res.ok) throw new Error('Clearing failed');
   } catch (e) {
     console.error('Failed to clear the saved expressions:', e);
@@ -437,233 +597,45 @@ async function clearSavedVariables(ws) {
 }
 
 async function resetTableDefaults(ws) {
-  if (ws === 'tab3') {
-    if (!confirm('Reset Tab 3 table to default parametric symbols and operators?')) return;
-    let defaults = deepClone(DEFAULT_WM_TABLE_ITEMS);
-    if (!getWmMismatch()) {
-      defaults = defaults.filter(x => x.builtinKey !== 'pm' && x.name !== 'pm');
-    }
-    wmTableItems = defaults;
-    saveWmTableItemsToStorage();
-    renderWorkspaceTable('tab3');
-    await clearSavedVariables('tab3');
-    await syncSymbolKeys();
-    showToast('Tab 3 table reset to defaults.');
+  const isWm = ws === 'tab3', tab = isWm ? 'Tab 3' : 'Tab 2';
+  if (!confirm(`Reset the ${tab} table to its default entries?`)) return;
+  if (isWm) {
+    wmTableItems = deepClone(DEFAULT_WM_TABLE_ITEMS);
+    presetRow('pm').offTab = !getWmMismatch();
   } else {
-    if (!confirm('Reset Tab 2 table to default symbols and operators?')) return;
     tableItems = deepClone(DEFAULT_TABLE_ITEMS);
-    saveTableItemsToStorage();
-    renderWorkspaceTable('tab2');
-    await clearSavedVariables('tab2');
-    await syncSymbolKeys();
-    showToast('Tab 2 table reset to defaults.');
   }
+  saveWorkspaceToStorage(ws);
+  await clearSavedVariables(ws);
+  await syncObjectKeys();
+  showToast(`${tab} table reset to defaults.`);
 }
 
-let currentConflictOccupyingItem = null;
-let currentConflictBaseOpName = '';
-
-function getSuggestedUniqueName(baseName) {
-  let candidate = `${baseName}_saved`;
-  let counter = 1;
-  while (wmTableItems.some(x => x.name === candidate)) {
-    candidate = `${baseName}_saved_${counter}`;
-    counter++;
+// The phase mismatch Δk is shown in the table while the phase mismatch is arbitrary
+function onWmMismatchChange() {
+  const pmRow = presetRow('pm');
+  const show = getWmMismatch();
+  if (pmRow && !!pmRow.offTab === show) {
+    pmRow.offTab = !show;
+    showToast(show ? 'Phase mismatch: Δk shown in the table.' : 'Phase matched: Δk hidden from the table.');
   }
-  return candidate;
-}
-
-const ITEM_TYPE_LABELS = {
-  named_expr: 'Custom Saved Expression',
-  symbol: 'Commutative Symbol',
-  evolved_op: 'Evolved Operator',
-  operator: 'Quantum Operator',
-  mm_op: 'Multimode Operator'
-};
-
-function formatConflictItemDetails(item) {
-  const typeText = ITEM_TYPE_LABELS[item.type] || item.type;
-
-  let lines = [];
-  lines.push(`<div><strong>Name:</strong> <code>${escapeHtml(item.name)}</code> &nbsp; <span class="badge badge-info">${typeText}</span></div>`);
-  if (item.order !== undefined && item.order !== null && item.order !== '') {
-    lines.push(`<div><strong>Accuracy Order:</strong> ${item.order}</div>`);
-  }
-  const leadOrd = [item.leadingOrder, item.order].find(isOrder) ?? null;
-  if (leadOrd !== null) {
-    lines.push(`<div><strong>Leading Order:</strong> ${leadOrd}</div>`);
-  }
-  if (item.notes) {
-    lines.push(`<div><strong>Notes:</strong> ${escapeHtml(item.notes)}</div>`);
-  }
-  const expr = item.latex_t || item.latex_g || item.latex;
-  if (expr) {
-    const preview = expr.length > 90 ? expr.substring(0, 90) + '...' : expr;
-    lines.push(`<div><strong>Definition:</strong> <code style="white-space: pre-wrap; word-break: break-all;">${escapeHtml(preview)}</code></div>`);
-  }
-  return lines.join('');
-}
-
-function promptRestoreConflict(baseOp, occupyingItem, entityType = 'base operator') {
-  currentConflictOccupyingItem = occupyingItem;
-  currentConflictBaseOpName = baseOp.name;
-
-  const titleEl = document.getElementById('restore-conflict-title');
-  if (titleEl) titleEl.textContent = entityType === 'parameter' ? 'Parameter Restore Conflict' : 'Base Operator Restore Conflict';
-  const typeEl = document.getElementById('restore-conflict-entity-type');
-  if (typeEl) typeEl.textContent = entityType;
-
-  document.getElementById('restore-conflict-op-name').textContent = baseOp.name;
-  document.getElementById('restore-conflict-item-details').innerHTML = formatConflictItemDetails(occupyingItem);
-
-  const input = document.getElementById('restore-conflict-new-name');
-  input.value = getSuggestedUniqueName(baseOp.name);
-
-  const errDiv = document.getElementById('restore-conflict-error');
-  errDiv.textContent = '';
-  errDiv.style.display = 'none';
-
-  setTimeout(() => {
-    input.focus();
-    input.select();
-  }, 50);
-  return awaitModal('restoreConflictModal');
-}
-
-async function handleRestoreRenameClick() {
-  const newName = document.getElementById('restore-conflict-new-name').value.trim();
-
-  let error = await nameError(newName, 'tab3');
-  if (!currentConflictOccupyingItem) return;
-  if (!error && newName === currentConflictBaseOpName) {
-    error = `Identifier cannot be '${currentConflictBaseOpName}' because that is the name of the item being restored.`;
-  }
-  if (!error && wmTableItems.some(x => x.id !== currentConflictOccupyingItem.id && x.name === newName)) {
-    error = `Identifier '${newName}' already exists in the table. Please choose a different name.`;
-  }
-
-  if (error) {
-    const errDiv = document.getElementById('restore-conflict-error');
-    errDiv.textContent = error;
-    errDiv.style.display = 'block';
-    return;
-  }
-  resolveRestoreConflict('rename', newName);
-}
-
-// Apply a 'delete' / 'rename' resolution to the item occupying a restored name ('cancel' is a no-op)
-function applyConflictResolution(resolution, occupyingItem) {
-  if (resolution.action === 'delete') {
-    const delIdx = wmTableItems.findIndex(x => x.id === occupyingItem.id);
-    if (delIdx !== -1) wmTableItems.splice(delIdx, 1);
-  } else if (resolution.action === 'rename') {
-    occupyingItem.name = resolution.newName;
-  }
-}
-
-function resolveRestoreConflict(action, newName) {
-  currentConflictOccupyingItem = null;
-  currentConflictBaseOpName = '';
-  resolveModal('restoreConflictModal', { action, newName });
-}
-
-function insertPmIntoWmTable(defaultPm) {
-  if (wmTableItems.some(x => x.builtinKey === 'pm' || x.name === defaultPm.name)) return;
-  const nlcIdx = wmTableItems.findIndex(x => x.builtinKey === 'nlc' || x.name === 'nlc');
-  wmTableItems.splice(nlcIdx + 1, 0, deepClone(defaultPm)); // nlcIdx === -1 inserts at the front
-}
-
-// Remove the phase-mismatch parameter from the Tab 3 table; returns whether it was present
-function removePmFromWmTable() {
-  const pmIdx = wmTableItems.findIndex(isPmItem);
-  if (pmIdx === -1) return false;
-  wmTableItems.splice(pmIdx, 1);
-  return true;
-}
-
-async function onWmMismatchChange() {
-  const mismatchSelect = document.getElementById('wm-mismatch');
-
-  if (getWmMismatch()) {
-    const defaultPm = DEFAULT_WM_TABLE_ITEMS.find(x => x.builtinKey === 'pm');
-    const occupyingItem = wmTableItems.find(x => x.name === defaultPm.name);
-    if (occupyingItem && (occupyingItem.builtinKey === 'pm' || (occupyingItem.type === 'symbol' && occupyingItem.displayName === defaultPm.displayName))) {
-      occupyingItem.builtinKey = 'pm';
-    } else {
-      if (occupyingItem) {
-        const resolution = await promptRestoreConflict(defaultPm, occupyingItem, 'parameter');
-        if (resolution.action === 'cancel') {
-          mismatchSelect.value = 'false';
-          onWmPresetChange();
-          return;
-        }
-        applyConflictResolution(resolution, occupyingItem);
-      }
-      insertPmIntoWmTable(defaultPm);
-    }
-    showToast("Phase Mismatched: 'pm' (Δk) added to variables table.");
-  } else if (removePmFromWmTable()) {
-    showToast("Phase Matched: 'pm' removed from variables table.");
-  }
-
   saveWmTableItemsToStorage();
   onWmPresetChange();
 }
 
-async function restoreBaseOperators(ws) {
-  activeWorkspace = ws || 'tab3';
-  const baseEvolvedOps = DEFAULT_WM_TABLE_ITEMS.filter(x => x.type === 'evolved_op');
-  let restoredCount = 0;
-
-  for (const baseOp of baseEvolvedOps) {
-    // Check if an item in wmTableItems currently occupies baseOp.name
-    const occupyingItem = wmTableItems.find(x => x.name === baseOp.name);
-
-    if (occupyingItem) {
-      // If it is already the evolved_op for this modeIndex, no conflict
-      if (occupyingItem.type === 'evolved_op' && occupyingItem.modeIndex === baseOp.modeIndex) {
-        if (occupyingItem.displayName !== baseOp.displayName) {
-          occupyingItem.displayName = baseOp.displayName;
-          restoredCount++;
-        }
-        continue;
-      }
-
-      // It is occupied by a different item (custom expression, symbol, or another evolved_op)
-      const resolution = await promptRestoreConflict(baseOp, occupyingItem, 'base operator');
-      // User cancelled restoring this base operator, skip it
-      if (resolution.action === 'cancel') continue;
-      applyConflictResolution(resolution, occupyingItem);
-    }
-
-    // Now baseOp.name is free.
-    // Check if the evolved operator for this modeIndex exists under another name:
-    const opIdx = wmTableItems.findIndex(
-      x => x.type === 'evolved_op' && x.modeIndex === baseOp.modeIndex
-    );
-
-    if (opIdx === -1) {
-      // Operator was previously deleted, recreate it from baseOp
-      wmTableItems.push(deepClone(baseOp));
-      restoredCount++;
-    } else {
-      // Operator was previously renamed or modified, restore its canonical name and displayName
-      const cur = wmTableItems[opIdx];
-      if (cur.name !== baseOp.name || cur.displayName !== baseOp.displayName) {
-        cur.name = baseOp.name;
-        cur.displayName = baseOp.displayName;
-        restoredCount++;
-      }
-    }
+// Gives every preset variable its default identifier, taken (after confirmation) from any other entry holding it
+function restoreDefaultNames() {
+  ensureWmPresets();
+  const changed = DEFAULT_WM_TABLE_ITEMS.filter(def => presetRow(def.preset).name !== def.name);
+  const taken = changed.map(def => def.name).filter(n => wmTableItems.some(x => x.name === n));
+  if (taken.length && !confirm(`The identifiers ${taken.map(n => `'${n}'`).join(', ')} are used by other entries, which will lose them. Continue?`)) return;
+  for (const def of changed) {
+    const row = presetRow(def.preset);
+    vacateName(wmTableItems, def.name, row.id);
+    row.name = def.name;
   }
-
-  saveWmTableItemsToStorage();
-  renderWorkspaceTable('tab3');
-  if (restoredCount > 0) {
-    showToast(`Base operator solutions restored (${restoredCount} updated/recovered).`);
-  } else {
-    showToast(`All base operator solutions (a_p, a_s, a_i) are already present.`);
-  }
+  saveWorkspaceToStorage('tab3');
+  showToast(changed.length ? `Default identifiers restored (${changed.length}).` : 'All preset variables have their default identifiers.');
 }
 
 
@@ -678,15 +650,36 @@ async function nameError(name, ws) {
 
 
 // LocalStorage Persistence Helpers
+// Ids of the saved-expression definitions of a definition table
+function namedDefIds(defs) {
+  return Object.values(defs).filter(d => d.type === 'named_expr').map(d => d.id);
+}
+
+// The backend drops at once the saved expressions whose definitions left the table and are no longer referenced
+function pruneSavedVariables(ws, before, defs) {
+  const keep = namedDefIds(defs), kept = new Set(keep);
+  if (before.some(id => !kept.has(id))) clearSavedVariables(ws, keep);
+}
+
 function saveTableItemsToStorage() {
+  const before = namedDefIds(tableDefs);
   tableDefs = reachableDefs(tableItems, tableDefs);
+  pruneSavedVariables('tab2', before, tableDefs);
   localStorage.setItem('qc_table_items_en', JSON.stringify(tableItems));
   localStorage.setItem('qc_table_defs_en', JSON.stringify(tableDefs));
+  pruneStoredObjects();
 }
 
 function saveWmTableItemsToStorage() {
+  const before = namedDefIds(wmTableDefs);
   wmTableDefs = reachableDefs(wmTableItems, wmTableDefs);
+  pruneSavedVariables('tab3', before, wmTableDefs);
   localStorage.setItem('qc_wm_table_items_en', JSON.stringify(wmTableItems));
   localStorage.setItem('qc_wm_table_defs_en', JSON.stringify(wmTableDefs));
+  pruneStoredObjects();
+}
+
+function saveWorkspaceToStorageOnly(ws) {
+  if (ws === 'tab3') saveWmTableItemsToStorage(); else saveTableItemsToStorage();
 }
 

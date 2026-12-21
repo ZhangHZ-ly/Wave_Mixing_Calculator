@@ -36,16 +36,18 @@ class SimpStore:
     """
     get / put of bn_simp results in the SQLite file `path`. Expressions with Dummies other than
     `dummies` (those of fixed index, the same in every process) are not shared. New results are
-    written in batches (see flush); beyond `cap` entries the least recently used are dropped.
+    written in batches (see flush); beyond `cap` entries or `max_bytes` of entries the least recently
+    used are dropped, and the file gives the freed space back.
     """
 
-    def __init__(self, path, dummies: Iterable[Dummy] = (), cap: int = 50000, batch: int = 64):
+    def __init__(self, path, dummies: Iterable[Dummy] = (), cap: int = 50000, max_bytes: int = 256 << 20,
+                 batch: int = 64):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._fixed = frozenset(dummies)
-        self._cap, self._batch = cap, batch
+        self._cap, self._max_bytes, self._batch = cap, max_bytes, batch
         self._lock = threading.Lock()
         self._new, self._used = {}, set()
-        self._last, self._added = time.monotonic(), 0
+        self._last, self._added, self._added_bytes = time.monotonic(), 0, 0
         self._db = db = sqlite3.connect(str(path), timeout=60, check_same_thread=False, isolation_level=None)
         fp = fingerprint()
         for attempt in range(100):
@@ -69,10 +71,15 @@ class SimpStore:
         db.execute('CREATE INDEX IF NOT EXISTS simp_used ON simp (used)')
         db.execute('CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT)')
         row = db.execute("SELECT value FROM meta WHERE name = 'fingerprint'").fetchone()
-        if row is None or row[0] != fp:
+        emptied = row is None or row[0] != fp
+        if emptied:
             db.execute('DELETE FROM simp')
             db.execute("INSERT OR REPLACE INTO meta VALUES ('fingerprint', ?)", (fp,))
         db.execute('COMMIT')
+        # files of before the incremental vacuum get it (and a file emptied gives its space back)
+        if emptied or db.execute('PRAGMA auto_vacuum').fetchone()[0] != 2:
+            db.execute('PRAGMA auto_vacuum=INCREMENTAL')
+            db.execute('VACUUM')
 
     def _shared(self, expr) -> bool:
         return all(d in self._fixed for d in expr.atoms(Dummy))
@@ -121,19 +128,26 @@ class SimpStore:
                 return
             now = time.time()
             db = self._db
+            trimmed = False
             db.execute('BEGIN IMMEDIATE')
             try:
                 db.executemany('INSERT OR REPLACE INTO simp VALUES (?, ?, ?, ?)',
                                [(h, k, v, now) for h, (k, v) in new.items()])
                 db.executemany('UPDATE simp SET used = ? WHERE h = ?', [(now, h) for h in used])
                 self._added += len(new)
-                if self._added >= self._cap // 20:
-                    self._added = 0
-                    over = db.execute('SELECT COUNT(*) FROM simp').fetchone()[0] - self._cap
-                    if over > 0:
-                        db.execute('DELETE FROM simp WHERE h IN (SELECT h FROM simp ORDER BY used LIMIT ?)',
-                                   (over + self._cap // 10,))
+                self._added_bytes += sum(len(k) + len(v) for k, v in new.values())
+                if self._added >= self._cap // 20 or self._added_bytes >= self._max_bytes // 20:
+                    self._added = self._added_bytes = 0
+                    count, size = db.execute('SELECT COUNT(*), TOTAL(LENGTH(k) + LENGTH(v)) FROM simp').fetchone()
+                    if count > self._cap or size > self._max_bytes:
+                        # the most recently used kept within 90% of both limits
+                        db.execute('DELETE FROM simp WHERE h IN (SELECT h FROM (SELECT h, ROW_NUMBER() OVER w AS n, '
+                                   'SUM(LENGTH(k) + LENGTH(v)) OVER w AS acc FROM simp WINDOW w AS (ORDER BY used DESC)) '
+                                   'WHERE n > ? OR acc > ?)', (self._cap * 9 // 10, self._max_bytes * 9 // 10))
+                        trimmed = True
                 db.execute('COMMIT')
+                if trimmed:
+                    db.execute('PRAGMA incremental_vacuum').fetchall()
             except sqlite3.Error as e:
                 if db.in_transaction:
                     db.execute('ROLLBACK')

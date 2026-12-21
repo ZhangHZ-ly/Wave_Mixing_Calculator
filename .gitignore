@@ -17,6 +17,10 @@ __pycache__/
 # local katex setup
 static/katex/
 
+# library docs page: generated, its source cas_qwm_docs/ is tracked
+static/cas_qwm.html
+static/cas_qwm.html.*.tmp
+
 # VS Code
 .vscode/
 

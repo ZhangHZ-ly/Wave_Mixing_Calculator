@@ -21,7 +21,7 @@ from sympy.physics.quantum.fermion import FermionOp
 from cas_qwm.op_pattern import BosonPat, FermionPat
 from cas_qwm.parametric_multimode.grouped_evaluation import U, V, Surface, _pack, curves, surface
 from cas_qwm.wm_variables import gain, nlc, t_
-from ...common import display_latex, read_srepr
+from ...common import display_latex, lru_put, read_srepr
 from ..cascaded import resolve_cascade_phase, resolve_cascade_symbol
 from ..eval import assign_values, cascade_config, evaluate_context, prepare_evaluation
 from ..parsing import coherent_alpha, parse_number
@@ -39,14 +39,7 @@ _SURFACES: 'OrderedDict[str, Surface]' = OrderedDict()
 
 
 def _remember(cache: OrderedDict, key: str, value):
-    cache.pop(key, None)
-    cache[key] = value
-    while len(cache) > 8:
-        try:
-            cache.popitem(last=False)
-        except KeyError:
-            break
-    return value
+    return lru_put(cache, key, value, 8)
 
 
 def plot_assertions(req: Dict[str, Any]) -> Dict[str, Any]:
@@ -68,7 +61,7 @@ def _evaluated(req: Dict[str, Any]):
         p = res[0].solver.processor
         p.pe, p.func_order = pe.copy(cache=True), func_order
         return tuple(res)
-    ctx = prepare_evaluation(req['text'], req['order'], req['symbols'], req['operators'], req['mm_operators'],
+    ctx = prepare_evaluation(req['text'], req['order'], req['symbols'], req['operators'],
                              req['named_expressions'], process=req['process'], mismatch=req['mismatch'],
                              single_mode=req['single_mode'], degenerate=req['degenerate'])
     ops = ctx.val.expr.atoms(BosonOp, FermionOp, BosonPat, FermionPat)

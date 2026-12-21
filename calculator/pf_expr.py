@@ -12,7 +12,6 @@ from sympy.core.sympify import sympify
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
 from sympy.physics.quantum.fermion import FermionOp
-from sympy.printing.latex import latex
 
 from .common import (
     CONSTANTS,
@@ -21,14 +20,17 @@ from .common import (
     TRANSFORMS,
     keep_result,
     safe_parse,
-    safe_subs,
+    object_name,
+    pf_operator,
+    single_mode_pat,
+    display_latex,
     order_by_refs,
     check_displays,
-    ref_symbols,
     symbol_display,
     symbol_object,
     validated_name,
 )
+from .stored import StoredMissing, new_stored, unpack
 
 # names of the preset objects of the Tab 2 input besides the reserved names
 PRESET_NAMES = frozenset({'diff', 'Derivative', 'Pow', 'pow'})
@@ -94,26 +96,17 @@ def eval_pattern_form(
         """Value bound to a named expression in the parser namespace."""
         return (p.expr() + getattr(p, 'rem', S.Zero)) if use_rem else p
 
-    mode_kind_map = {op.get('name', '').strip(): op.get('kind', 'boson') for op in operators if op.get('name')}
+    # operator objects are named by their object ids (see object_name)
+    mode_kind_map = {object_name(op): op.get('kind', 'boson') for op in operators}
 
     def _base_op(item):
         """The single canonical operator (or its adjoint) represented by item."""
-        if isinstance(item, PF):
-            if item.table:
-                bs, fs = next(iter(item.table.keys()))
-                if bs or fs:
-                    return bs[0] if bs else fs[0]
-            return item.expr()
-        return item
+        return pf_operator(item) if isinstance(item, PF) else item
 
     def _mode_name(op) -> str:
         """Identifier (mode name) of an operator; display names are applied only at output."""
         inner = op.args[0] if isinstance(op, Dagger) else op
         return str(getattr(inner, 'name', inner))
-
-    def _is_fermion(op, name: str) -> bool:
-        inner = op.args[0] if isinstance(op, Dagger) else op
-        return isinstance(inner, (FermionOp, FermionPat)) or mode_kind_map.get(name) == 'fermion'
 
     def _wrap_fn(fn):
         def _inner(item):
@@ -141,25 +134,7 @@ def eval_pattern_form(
         return _out(pat_cls(_mode_name(_base_op(item)), *_unwrap_args(args)))
 
     def _make_pat(item, *args):
-        op = _base_op(item)
-        is_ann = False if isinstance(op, Dagger) else bool(getattr(op, 'is_annihilation', True))
-        name = _mode_name(op)
-
-        exps = _unwrap_args(args)
-        if exps and isinstance(exps[0], bool):
-            is_ann = exps.pop(0)
-        if not exps:
-            exps = [1]
-
-        if _is_fermion(op, name):
-            return _out(FermionPat(name, is_ann, *exps))
-
-        bp = BosonPat(name, is_ann, *exps)
-        if use_rem:
-            return bp
-        a_op, tail = bp.num_repr()
-        b_key = (a_op,) if a_op is not S.One else ()
-        return PF({(b_key, ()): tail}, rem=S.Zero)
+        return _out(single_mode_pat(_base_op(item), _unwrap_args(args), mode_kind_map))
 
     if use_rem:
         _dag_fn = lambda item: Dagger(item)
@@ -184,49 +159,61 @@ def eval_pattern_form(
 
     disp_subs = {}
 
-    # Register symbols as scalar PF (or Expr when use_rem=True), the names of one object bound to it;
-    # hidden ones (left the table but referenced by saved expressions) only for the saved expressions
-    symbol_defs = {s['id']: s for s in symbols if s.get('id')}
+    # the names of one symbol object are bound to it, those of the table to their entries; hidden
+    # entries (left the table but referenced by saved expressions) are found by their ids only
+    objects: Dict[str, Any] = {}
     for s in symbols:
-        s_name = validated_name(s, 'symbol')
         sym_obj = symbol_object(s)
         if not s.get('hidden'):
-            local_dict[s_name] = _out(sym_obj)
+            local_dict[validated_name(s, 'symbol')] = _out(sym_obj)
+        if s.get('id'):
+            objects[s['id']] = _out(sym_obj)
         d_name = symbol_display(s)
         if d_name != sym_obj.name:
             disp_subs[sym_obj] = Symbol(d_name)
-    check_displays((symbol_object(s), symbol_display(s), s['name']) for s in symbols)
 
-    # Register field operators
     for op in operators:
-        op_name = validated_name(op, 'operator')
-        op_obj = BosonOp(op_name) if op.get('kind', 'boson') == 'boson' else FermionOp(op_name)
-        local_dict[op_name] = _out(op_obj)
+        obj_name = object_name(op)
+        op_obj = _out(BosonOp(obj_name) if op.get('kind', 'boson') == 'boson' else FermionOp(obj_name))
+        if not op.get('hidden'):
+            local_dict[validated_name(op, 'operator')] = op_obj
+        if op.get('id'):
+            objects[op['id']] = op_obj
+        d_name = (op.get('display_name') or '').strip() or (op.get('name') or '').strip()
+        if d_name and d_name != obj_name:
+            disp_subs[Symbol(obj_name)] = Symbol(d_name)
+    check_displays([(symbol_object(s), symbol_display(s), s['name']) for s in symbols]
+                   + [(('op', object_name(op)), symbol_display(op), op.get('name') or object_name(op)) for op in operators])
 
-        d_name = (op.get('display_name') or '').strip()
-        if d_name and d_name != op_name:
-            disp_subs[Symbol(op_name)] = Symbol(d_name)
-
-    # Saved expressions: the stored object of each definition, or its source input re-evaluated
-    # with the definitions (saved expressions, symbols) it was saved with; the table names are bound
-    # to their current definitions
-    base_dict = dict(local_dict)
+    # Saved expressions: the held object of each definition, else its stored object (kept by the
+    # browser), else its source input evaluated again with the objects of the entries it referred
+    # to when saved; the table names are bound to their current definitions
+    base = dict(local_dict)
+    missing = [ne['id'] for ne in named_expressions
+               if ne.get('has_stored') and not ne.get('stored') and ne['id'] not in PF_VARIABLES]
+    if missing:
+        raise StoredMissing(missing)
     built: Dict[str, PF] = {}
     for ne in order_by_refs(named_expressions):
         ne_name = validated_name(ne, 'expression') if ne.get('name') else None
         p_ne = PF_VARIABLES.get(ne['id'])
+        if p_ne is None and ne.get('stored'):
+            p_ne = unpack(ne['stored'])
+            if not isinstance(p_ne, PF):
+                raise ValueError(f"Saved expression '{ne_name or ne.get('source_input')}': invalid stored expression")
+            PF_VARIABLES[ne['id']] = p_ne
         if p_ne is None:
             ne_str = (ne.get('source_input') or '').strip()
             if not ne_str:
                 continue
             refs = ne.get('refs', {})
-            scope = {**base_dict, **{n: _out(o) for n, o in ref_symbols(refs, symbol_defs).items()},
-                     **{n: _bind(built[r]) for n, r in refs.items() if r in built}}
+            scope = {**base, **{n: _bind(built[r]) if r in built else objects[r]
+                                for n, r in refs.items() if r in built or r in objects}}
             try:
                 p_ne = _to_pf(safe_parse(ne_str, scope, TRANSFORMS), use_rem)
             except Exception as e:
                 raise ValueError(f"Failed to evaluate named expression '{ne_name or ne_str}': {e}")
-            save_pf_variable(ne['id'], p_ne, rem=p_ne.rem)
+            new_stored(ne['id'], save_pf_variable(ne['id'], p_ne, rem=p_ne.rem))
         built[ne['id']] = p_ne
         if ne_name:
             local_dict[ne_name] = _bind(p_ne)
@@ -244,10 +231,10 @@ def eval_pattern_form(
         pf_result = pf_result.with_rem(remainder_expr)
 
     # Apply display name substitutions to LaTeX output
-    latex_str = latex(safe_subs(pf_result.expr(), disp_subs))
+    latex_str = display_latex(pf_result.expr(), disp_subs)
 
     rem_latex = None
     if use_rem:
-        rem_latex = latex(safe_subs(remainder_expr, disp_subs))
+        rem_latex = display_latex(remainder_expr, disp_subs)
 
     return latex_str, rem_latex, keep_result(PF_RESULTS, {'pf': pf_result, 'rem': remainder_expr})

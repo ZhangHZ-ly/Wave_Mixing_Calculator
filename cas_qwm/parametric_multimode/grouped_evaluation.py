@@ -1,7 +1,7 @@
 """
 Grouped numerical evaluation of SymPy expressions: values over sequences of parameter values, as
 curves of one coordinate (grouped by further parameters) or surfaces of two coordinates, in
-arrays ready for plotting (e.g. by matplotlib), with sections of surfaces and dict (JSON) storage.
+arrays ready for plotting, with sections of surfaces and dict (JSON) storage.
 """
 from __future__ import annotations
 

@@ -3,6 +3,7 @@ import os
 import re
 import threading
 import time
+import traceback
 from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
@@ -21,9 +22,8 @@ from calculator import (
     exp_latex,
     PF_VARIABLES,
     WM_VARIABLES,
-    condition_conflicts,
-    assertion_conflicts,
-    insufficient_orders,
+    check_input,
+    pack_wm,
     ASSERTION_KEYS,
     cascade_config,
     plot_parameters,
@@ -36,7 +36,9 @@ from calculator import (
     name_errors,
     latex_keys,
 )
+import build_docs
 from calculator import common
+from calculator.stored import StoredMissing, collect_stored, pack
 from calculator.simp_store import open_store
 from cas_qwm.parametric_multimode import pe_scope
 from cas_qwm.pattern_perturb import set_simp_store
@@ -58,26 +60,59 @@ if _store is not None:
     set_simp_store(_store)
     atexit.register(_store.close)
 
+# the page and its files are checked for changes on every load (not taken from the browser cache)
+NO_CACHE = {'Cache-Control': 'no-cache'}
+
+
+class RevalidatedFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(NO_CACHE)
+        return response
+
+
 static_dir = Path(__file__).parent / "static"
 static_dir.mkdir(exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+build_docs.ensure_built()
+app.mount("/static", RevalidatedFiles(directory=static_dir), name="static")
 
 # idle time (s) after which the saved expressions of a client are dropped
 CLIENT_TTL = 24 * 3600
 _last_seen: Dict[str, float] = {}
 
 
+def _client_ids(ids) -> List[str]:
+    return [i.split(':', 1)[-1] for i in ids]
+
+
 def _calc(f):
-    # computations run concurrently (interleaved by the GIL), each in its own PE scope
+    # computations run concurrently (interleaved by the GIL), each in its own PE scope; errors are
+    # answered with status 400 (their text as the detail), saved expressions the browser has to send
+    # (stored objects) are asked for with status 409, and those rebuilt from their source inputs are
+    # returned with the result ('stored': {id: stored object})
     @wraps(f)
     def run(*args, **kwargs):
         try:
+            rebuilt = collect_stored()
             with pe_scope():
-                return f(*args, **kwargs)
-        except HTTPException as e:
-            if isinstance(e.__context__, MemoryError):
-                e.detail = 'Out of memory: the calculation exceeds the memory allowed for one server process.'
+                res = f(*args, **kwargs)
+            if rebuilt and isinstance(res, dict):
+                res['stored'] = dict(zip(_client_ids(rebuilt), rebuilt.values()))
+            return res
+        except HTTPException:
             raise
+        except StoredMissing as e:
+            raise HTTPException(status_code=409, detail={'missing': _client_ids(e.ids)})
+        except MemoryError:
+            raise HTTPException(status_code=400, detail='Out of memory: the calculation exceeds the memory '
+                                                        'allowed for one server process.')
+        except Exception as e:
+            root = e
+            while root.__context__ is not None:
+                root = root.__context__
+            if not isinstance(root, (ValueError, SyntaxError)):
+                traceback.print_exc()
+            raise HTTPException(status_code=400, detail=str(e))
         finally:
             if _store is not None:
                 _store.flush()
@@ -96,9 +131,9 @@ def _drop(store: Dict[str, Any], prefix: str, keep=frozenset()):
         store.pop(k, None)
 
 
-def _symbols(symbols: List[BaseModel], client: str) -> List[Dict[str, Any]]:
-    """Symbol definitions with ids in the namespace of the client (as the references of the saved expressions)."""
-    return [{**s.model_dump(), 'id': f'{client}:{s.id}' if s.id else None} for s in symbols]
+def _entries(defs: List[BaseModel], client: str) -> List[Dict[str, Any]]:
+    """Table entries with ids in the namespace of the client (as the references of the saved expressions)."""
+    return [{**d.model_dump(), 'id': f'{client}:{d.id}' if d.id else None} for d in defs]
 
 
 def _scoped(named: List[BaseModel], client: str, store: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -144,18 +179,21 @@ class SymbolDef(BaseModel):
 
 
 class OperatorDef(BaseModel):
-    type: Optional[str] = 'evolved_op'
+    # id of the table entry; `hidden` for an entry without identifier or no longer in the table
+    # (found only by the saved expressions referencing it)
+    id: Optional[str] = None
+    hidden: bool = False
+    type: Optional[str] = 'evolved_op'  # 'operator' (custom), 'evolved_op' or 'preset'
     kind: str = "boson"  # 'boson' or 'fermion'
-    name: str
+    name: str = ''
+    # operator object of a custom operator (default: its name)
+    obj_id: Optional[str] = None
     display_name: Optional[str] = None
     mode_index: Optional[int] = 0
+    # preset object named by the entry ('t', 'g', 'n_m', 'a_0', 'a_1', 'a_2', 'a_p', 'a_s', 'a_i')
+    key: Optional[str] = None
     # exact text such as '1/2' (parsed as a Rational by the backend)
     order: str = '0'
-
-
-class MMOperatorDef(BaseModel):
-    name: str
-    mm_kind: str = "COP"  # 'COP' (MultimodeCOP) or 'Num2' (MultimodeNum2)
 
 
 class NamedExprDef(BaseModel):
@@ -164,8 +202,11 @@ class NamedExprDef(BaseModel):
     id: str
     name: Optional[str] = None
     source_input: Optional[str] = None
-    # name in the source input -> id of the definition (saved expression or symbol) it referred to when saved
+    # name in the source input -> id of the table entry it referred to when saved
     refs: Dict[str, str] = {}
+    # stored object kept by the browser (sent when the backend asks for it), and whether there is one
+    stored: Optional[str] = None
+    has_stored: bool = False
     # orders as exact text (e.g. '1/2')
     order: Optional[str] = None
     leading_order: Optional[str] = None
@@ -208,7 +249,6 @@ class WaveMixingRequest(BaseModel):
     degenerate: bool = False
     symbols: List[SymbolDef] = []
     operators: List[OperatorDef] = []
-    mm_operators: List[MMOperatorDef] = []
     named_expressions: List[NamedExprDef] = []
     # cascaded stage: the further evolution time (None: no cascade) and the phases (phi_0, phi_1,
     # phi_2) of the input operators (real numbers or symbols, '' for 0)
@@ -239,13 +279,13 @@ def index():
     html_path = Path(__file__).parent / "index.html"
     has_local_katex = (Path(__file__).parent / "static" / "katex" / "katex.min.js").exists()
     if has_local_katex:
-        return FileResponse(html_path)
+        return FileResponse(html_path, headers=NO_CACHE)
 
     # Auto-fallback: if local static/katex is not installed, seamlessly serve with jsDelivr CDN
     content = html_path.read_text(encoding="utf-8")
     cdn_base = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist"
     content = content.replace("/static/katex", cdn_base)
-    return HTMLResponse(content)
+    return HTMLResponse(content, headers=NO_CACHE)
 
 
 # Chrome DevTools probes this path for a workspace configuration; answer with no content instead of 404
@@ -257,58 +297,29 @@ def chrome_devtools_probe():
 @app.post("/api/single_mode")
 @_calc
 def api_single_mode(req: SingleModeRequest):
-    try:
-        latex_str, is_herm, note = eval_single_mode(
-            req.type, req.name, req.first_op, req.exponents, req.action
-        )
-        return {
-            "latex": latex_str,
-            "is_hermitian": is_herm,
-            "note": note
-        }
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return eval_single_mode(req.type, req.name, req.first_op, req.exponents, req.action)
 
 
 @app.post("/api/pattern_form")
 @_calc
 def api_pattern_form(req: PatternFormRequest, client: str = Depends(_client)):
-    try:
-        use_rem = req.use_rem
-        latex_str, rem_latex, result_id = eval_pattern_form(
-            req.text,
-            _symbols(req.symbols, client),
-            [op.model_dump() for op in req.operators],
-            _scoped(req.named_expressions, client, PF_VARIABLES),
-            use_rem=use_rem,
-            expand=req.expand,
-        )
-        return {
-            "latex": latex_str,
-            "remainder_latex": rem_latex,
-            "result_id": result_id,
-        }
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    latex_str, rem_latex, result_id = eval_pattern_form(
+        req.text, _entries(req.symbols, client), _entries(req.operators, client),
+        _scoped(req.named_expressions, client, PF_VARIABLES), use_rem=req.use_rem, expand=req.expand)
+    return {"latex": latex_str, "remainder_latex": rem_latex, "result_id": result_id}
 
 
 def _wm_fields(req: WaveMixingRequest, client: str) -> Dict[str, Any]:
     return {'text': req.text, 'order': req.order, 'process': req.process, 'mismatch': req.mismatch,
             'single_mode': req.single_mode, 'degenerate': req.degenerate,
-            'symbols': _symbols(req.symbols, client),
-            'operators': [op.model_dump() for op in req.operators],
-            'mm_operators': [mm.model_dump() for mm in req.mm_operators],
+            'symbols': _entries(req.symbols, client),
+            'operators': _entries(req.operators, client),
             'named_expressions': _scoped(req.named_expressions, client, WM_VARIABLES)}
 
 
 def _wave_mixing(req: WaveMixingRequest, client: str, assertions: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    try:
-        return eval_wave_mixing(**_wm_fields(req, client), use_gain=req.use_gain, assertions=assertions,
-                                cascade=cascade_config(req.cascade_symbol, req.cascade_phases))
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=400, detail=str(e))
+    return eval_wave_mixing(**_wm_fields(req, client), use_gain=req.use_gain, assertions=assertions,
+                            cascade=cascade_config(req.cascade_symbol, req.cascade_phases))
 
 
 @app.post("/api/wave_mixing")
@@ -326,40 +337,31 @@ def api_wave_mixing_assert(req: AssertionRequest, client: str = Depends(_client)
 @app.post("/api/wave_mixing/check")
 @_calc
 def api_wave_mixing_check(req: WaveMixingRequest, client: str = Depends(_client)):
-    try:
-        f = _wm_fields(req, client)
-        named = f['named_expressions']
-        ops = [op.name for op in req.operators] + [mm.name for mm in req.mm_operators]
-        return {
-            "condition_conflicts": condition_conflicts(
-                req.text, named, req.process, req.single_mode, req.degenerate),
-            "assertion_conflicts": assertion_conflicts(req.text, named, ops, req.process),
-            "insufficient_orders": insufficient_orders(
-                req.text, req.order, f['symbols'], f['operators'], named, req.process),
-        }
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    fields = _wm_fields(req, client)
+    fields.pop('mismatch')
+    return check_input(**fields)
 
 
 @app.post("/api/wave_mixing/assert/exp")
 @_calc
 def api_wave_mixing_assert_exp(req: AssertExpRequest):
-    try:
-        return {"latex": exp_latex(req.result_id, req.use_gain)}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {"latex": exp_latex(req.result_id, req.use_gain)}
 
 
 @app.post("/api/variable/save")
 @_calc
 def api_save_variable(req: SaveVarRequest, client: str = Depends(_client)):
     # a result no longer kept is rebuilt from its source input when next used
+    def_id = f'{client}:{req.id}'
+    wm = save_result_variable(req.result_id, def_id)
+    saved = wm if wm is not None else save_pf_result(req.result_id, def_id)
+    if saved is None:
+        return {"status": "expired"}
     try:
-        def_id = f'{client}:{req.id}'
-        saved = save_result_variable(req.result_id, def_id) or save_pf_result(req.result_id, def_id)
-        return {"status": "ok" if saved is not None else "expired"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        stored = pack_wm(wm) if wm is not None else pack(saved)
+    except ValueError:
+        stored = None
+    return {"status": "ok", "stored": stored}
 
 
 class PlotParam(BaseModel):
@@ -418,68 +420,51 @@ def _rendered(spec: Dict[str, Any], fmt: str, rasterize: bool = False) -> Dict[s
 @app.post("/api/wave_mixing/plot/params")
 @_calc
 def api_plot_params(req: PlotRequest, client: str = Depends(_client)):
-    try:
-        return plot_parameters(_plot_req(req, client))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return plot_parameters(_plot_req(req, client))
 
 
 @app.post("/api/wave_mixing/plot")
 @_calc
 def api_plot(req: PlotRequest, client: str = Depends(_client)):
-    try:
-        data = plot_data(_plot_req(req, client), [p.model_dump() for p in req.params],
-                         {'component': req.component, 'title': req.title, 'ytitle': req.ytitle})
-        if data['kind'] == 'expr':
-            return data
-        spec = figure(data)
-        return {'kind': data['kind'], 'spec': spec, 'is_real': data['is_real'], 'component': spec['component'],
-                **_rendered(spec, 'png' if data['kind'] == '3d' else 'svg')}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    data = plot_data(_plot_req(req, client), [p.model_dump() for p in req.params],
+                     {'component': req.component, 'title': req.title, 'ytitle': req.ytitle})
+    if data['kind'] == 'expr':
+        return data
+    spec = figure(data)
+    return {'kind': data['kind'], 'spec': spec, 'is_real': data['is_real'], 'component': spec['component'],
+            **_rendered(spec, 'png' if data['kind'] == '3d' else 'svg')}
 
 
 @app.post("/api/plot/render")
 @_calc
 def api_plot_render(req: RenderRequest):
-    try:
-        return _rendered(req.spec, req.format, req.rasterize)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return _rendered(req.spec, req.format, req.rasterize)
 
 
 @app.post("/api/plot/title")
 @_calc
 def api_plot_title(req: TitleRequest):
-    try:
-        return {'image': title_svg(req.text, req.size)}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {'image': title_svg(req.text, req.size)}
 
 
 @app.post("/api/plot/section")
 @_calc
 def api_plot_section(req: SectionRequest):
-    try:
-        data = section_data(req.spec, req.start, req.end, req.angle)
-        spec = figure(data)
-        return {'spec': spec, 'is_real': data['is_real'], **_rendered(spec, 'svg')}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    data = section_data(req.spec, req.start, req.end, req.angle)
+    spec = figure(data)
+    return {'spec': spec, 'is_real': data['is_real'], **_rendered(spec, 'svg')}
 
 
 @app.post("/api/plot/combine")
 @_calc
 def api_plot_combine(req: CombineRequest):
-    try:
-        res = combine(req.specs, req.title, req.legend_title, req.dual_y, req.ylabel, req.check)
-        return res if req.check else {'spec': res, **_rendered(res, 'svg')}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    res = combine(req.specs, req.title, req.legend_title, req.dual_y, req.ylabel, req.check)
+    return res if req.check else {'spec': res, **_rendered(res, 'svg')}
 
 
 class ClearRequest(BaseModel):
     workspace: Literal['tab2', 'tab3'] = 'tab3'
+    keep: List[str] = []  # ids of the saved expressions kept
 
 
 class NamesRequest(BaseModel):
@@ -499,7 +484,8 @@ def api_check_names(req: NamesRequest):
 @app.post("/api/variables/clear")
 @_calc
 def api_clear_variables(req: ClearRequest, client: str = Depends(_client)):
-    _drop(PF_VARIABLES if req.workspace == 'tab2' else WM_VARIABLES, f'{client}:')
+    pre = f'{client}:'
+    _drop(PF_VARIABLES if req.workspace == 'tab2' else WM_VARIABLES, pre, {pre + k for k in req.keep})
     return {"status": "ok"}
 
 

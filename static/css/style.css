@@ -33,6 +33,15 @@
 
   header.app-header {
     margin-bottom: 1.25rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 1rem;
+  }
+  header.app-header .help-btns {
+    display: flex;
+    gap: 0.5rem;
+    flex-shrink: 0;
   }
   header.app-header h1 {
     font-size: 1.75rem;
@@ -564,11 +573,11 @@
     position: fixed;
     z-index: 99999;
     pointer-events: none;
-    background: #ffffe1;
+    background: #ffffff;
     color: #000000;
-    border: 1px solid #767676;
+    border: 1px solid #d4d4d4;
     padding: 0.45rem 0.65rem;
-    border-radius: 3px;
+    border-radius: 4px;
     font-size: 0.82rem;
     line-height: 1.4;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
@@ -789,6 +798,9 @@
   .form-group label.wm-option-label {
     white-space: nowrap;
   }
+  .wm-cascade-colon {
+    margin-left: -0.4rem;
+  }
   /* one "phi_k = [ ]" unit of the cascaded system, kept on one line */
   .wm-phase {
     display: inline-flex;
@@ -969,3 +981,157 @@ input[type="text"].plot-title-input { width: 13rem; padding: 0.4rem 0.6rem; font
 input[type="text"].plot-section-input { width: 8rem; padding: 0.2rem 0.4rem; font-size: 0.85rem; }
 #plot-section-controls[hidden], #plot-section-controls [hidden] { display: none !important; }
 #plot-footer[hidden], #plot-footer [hidden] { display: none !important; }
+
+  /* Introduction, Tab Guidance, Instructions */
+  .modal.help-modal {
+    max-width: 960px;
+    height: 90vh;
+  }
+  .help-modal .modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .help-body {
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+    padding: 0 0.25rem;
+  }
+  .help-tabs[hidden] {
+    display: none;
+  }
+  .help-tabs {
+    display: flex;
+    gap: 0.4rem;
+  }
+  .help-tab-btn {
+    font-size: 0.85rem;
+    padding: 0.3rem 0.8rem;
+  }
+  .help-content {
+    font-size: 0.9rem;
+    line-height: 1.6;
+    color: var(--text-primary);
+  }
+  .help-content .help-lead-box {
+    font-size: 1rem;
+    background: var(--primary-light);
+    border: 1px solid #dbeafe;
+    border-radius: 8px;
+    padding: 0.4rem 1rem;
+    margin-bottom: 0.8rem;
+    font-weight: 500;
+  }
+  .help-lead-box code {
+    font-size: 1em;
+  }
+  .help-section[data-help="intro"] > :not(.help-lead-box) {
+    margin-left: 1.5rem;
+    margin-right: 1.5rem;
+  }
+  .help-content h4 {
+    margin: 1rem 0 0.4rem;
+    font-size: 1rem;
+  }
+  .help-content p, .help-content ul, .help-content ol, .help-content table, .help-content pre {
+    margin: 0.4rem 0;
+  }
+  .help-content ul, .help-content ol {
+    padding-left: 1.4rem;
+  }
+  .help-content table {
+    border-collapse: collapse;
+  }
+  .help-content th, .help-content td {
+    border: 1px solid var(--border-color);
+    padding: 0.3rem 0.6rem;
+    text-align: left;
+    vertical-align: top;
+  }
+  .help-content th {
+    background: #f1f5f9;
+  }
+  .help-content code {
+    word-break: normal;
+  }
+  .help-content .ui {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: #334155;
+    background: #e8ecf1;
+    padding: 0 5px 2px;
+    border-radius: 4px;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  .help-content pre {
+    background: #f1f5f9;
+    border-radius: 6px;
+    padding: 0.6rem 0.8rem;
+    overflow-x: auto;
+  }
+  .help-content pre code {
+    padding: 0;
+    background: none;
+  }
+  .help-panel-tabs {
+    display: flex;
+    gap: 0.35rem;
+    margin: 0.6rem 0 0.2rem;
+  }
+  .help-panel-btn {
+    font-size: 0.8rem;
+  }
+  .help-panel[hidden] {
+    display: none;
+  }
+  .ins-title {
+    cursor: pointer;
+  }
+  .ins-title:hover {
+    color: var(--primary);
+    text-decoration: underline dotted;
+    text-underline-offset: 4px;
+  }
+
+  /* Preset Variables */
+  .modal.preset-modal {
+    max-width: 900px;
+  }
+  .preset-group-row td {
+    background: #f1f5f9;
+    padding: 0.35rem 0.75rem;
+  }
+  .preset-group-toggle {
+    border: none;
+    background: none;
+    font-weight: 600;
+    font-size: 0.88rem;
+    color: #334155;
+    cursor: pointer;
+    padding: 0;
+  }
+  .preset-caret {
+    display: inline-block;
+    width: 1.1em;
+  }
+  .preset-row {
+    cursor: pointer;
+  }
+  .preset-footer {
+    justify-content: space-between;
+  }
+  .inline-rename-input {
+    width: 100%;
+    padding: 2px 6px;
+    font-size: 0.85rem;
+    border: 1px solid var(--primary);
+    border-radius: 4px;
+  }
+  .preset-modal .modal-body {
+    padding-top: 0;
+  }
