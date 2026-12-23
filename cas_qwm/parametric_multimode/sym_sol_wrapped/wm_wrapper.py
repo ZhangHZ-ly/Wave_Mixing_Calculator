@@ -935,6 +935,13 @@ class WMWrapper:
         return WMWrapper.from_val(other, self.processor).__truediv__(self)
 
     def __pow__(self, power) -> 'WMWrapper':
+        return self.pow(power)
+
+    def pow(self, power, order=None) -> 'WMWrapper':
+        """
+        self ** power. A non-integer power of an operator expression keeps the relative accuracy
+        of an inexact base (see expand_func_d); `order` caps it, and is required for an exact base.
+        """
         p = self.processor
         if isinstance(power, WMWrapper):
             sc = power.as_scalar
@@ -982,8 +989,6 @@ class WMWrapper:
                 raise ValueError(
                     f"Power {p_sym} requires the leading part of the base to be a scalar or "
                     f"number-operator expression.")
-            # truncation order set by the caller
-            order = p.func_order
             return p.expand_func_d(lambda x: x ** p_sym, order, self)
         raise ValueError("Exponentiation of single-mode weak-field operators only supports "
                          "non-negative integers.")

@@ -12,7 +12,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import gammaln
 from scipy.stats import nbinom, poisson
-from .block import Grid, grid_size, expi as _expi
+from .block import Grid, grid_size, expi as _expi, _PROCESSES
 from . import frame as _frame
 from .operators import Op
 
@@ -122,19 +122,17 @@ def _coh(x, s, lam, phase):
 
 class Evolution:
     """
-    Exact evolution exp(-i H t) of the drive and the weak-field chains (see Chain) under the
-    TWM down-conversion or FWM Hamiltonian of the solvers. The frames are those of
-    TWMSolver.get_sol and FWMSolver.sol_expr (with the self-phase modulation). Only χ t and Δk t
-    enter; t may be an array of times (the results then have a leading time axis, at the cost
-    of the longest time).
+    Exact evolution exp(-i H t) of the drive and the weak-field chains of a Layout under the
+    Hamiltonian of its processor's solver (down-conversion, FWM or state transfer). The frames are those of TWMSolver.get_sol and FWMSolver.sol_expr (with the
+    self-phase modulation). Only χ t and Δk t enter; t may be an array of times (the results then
+    have a leading time axis, at the cost of the longest time). State transfer keeps the photons
+    of each pair, so its blocks are finite: it needs no cutoffs, expands coherent seeds exactly
+    and uses the 'exact' method.
 
-    initial: input state of the explicit chains (the collective ones are in vacuum), as
-    {(occ_1, ..., occ_E): amplitude} over the explicit chains in order (occ = (n_1, n_2) of a
-    pair, n of a degenerate mode), or as a list of (n_0, occs, amplitude) with drive photon
-    numbers n_0 added to the drive state of expect (N=0 for a drive given in full); default:
-    the product of the chains' Fock inputs.
-    seeds: coherent seeds {(chain, field): beta} of explicit chains (field 0: signal, 1: idler),
-    whose photons are added to the input's. Like the drive, a seed of a pair is averaged over its
+    fock: input FockState of the drive and explicit modes of the layout (the modes it leaves out,
+    and the collective chains, in vacuum; default: vacuum); its drive photons are added to the
+    drive state of expect (N=0 for a drive given in full).
+    seeds: coherent seeds {mode: beta} of explicit modes, whose photons are added to the input's. Like the drive, a seed of a pair is averaged over its
     photon number, which only shifts the sector: by a Gauss-Charlier quadrature with seed_nodes
     nodes over real photon numbers (default for |beta|^2 > 25: 6), or exactly (seed_nodes=
     'poisson', default below; always for a degenerate mode, two seeds on one pair, or a partner
@@ -152,19 +150,21 @@ class Evolution:
     (default: half the logical CPUs, at low priority; 1: in this process only).
     """
 
-    def __init__(self, chains, nlc, t, initial=None, seeds=None, cutoff=None, process='twm', tol=1e-12,
+    def __init__(self, layout, nlc, t, fock=None, seeds=None, cutoff=None, tol=1e-12,
                  max_dim=4_000_000, seed_nodes=None, method='auto', rtol=1e-10, workers=None):
-        self.chains, self.process, self.tol, self.max_dim = tuple(chains), process, tol, max_dim
+        from .bridge import _initial  # deferred: bridge imports the symbolic framework
+        process = layout.process
+        self.layout, self.chains, self.process, self.tol, self.max_dim = layout, layout.chains, process, tol, max_dim
+        fc = process == 'fc'
+        if fc:
+            method = 'exact'
         self.workers = max(int(workers or (os.cpu_count() or 2) // 2), 1)
         self.method, self.rtol, self._frames, self._auto_method = method, rtol, {}, method == 'auto'
         self.nlc = float(nlc)
         self.times = np.atleast_1d(np.asarray(t, float))
         self._scalar = np.ndim(t) == 0
         explicit = [i for i, c in enumerate(self.chains) if c.explicit]
-        if initial is None:
-            initial = {tuple(self.chains[i].occ for i in explicit): 1}
-        if isinstance(initial, dict):
-            initial = [(0, occs, amp) for occs, amp in initial.items()]
+        initial, seeds = _initial(layout, fock, seeds)
         comps = [(n0, {i: list(np.atleast_1d(o)) for i, o in zip(explicit, occs)}, amp) for n0, occs, amp in initial]
         seeds = {k: complex(b) for k, b in (seeds or {}).items() if b}
         self._quad = []
@@ -172,7 +172,7 @@ class Evolution:
             if not self.chains[c].explicit:
                 raise ValueError('Only explicit chains can be seeded')
             rule = _rule(abs(beta) ** 2, seed_nodes, 25)
-            if rule != 'poisson' and self.chains[c].kind == 'pair' and (c, 1 - f) not in seeds and poisson.cdf(
+            if rule != 'poisson' and not fc and self.chains[c].kind == 'pair' and (c, 1 - f) not in seeds and poisson.cdf(
                     max(o[c][1 - f] - o[c][f] for _, o, _ in comps) - 1, abs(beta) ** 2) <= tol:
                 self._quad.append((c, f, abs(beta) ** 2, np.angle(beta)) + _number_nodes(abs(beta) ** 2, rule))
                 continue
@@ -185,7 +185,7 @@ class Evolution:
             comps = new
         self._seed_grid = [(tuple(x for x, _ in xs), np.prod([w for _, w in xs]))
                            for xs in product(*(list(zip(q[4], q[5])) for q in self._quad))]
-        r = 1 if process == 'twm' else 2
+        r = _PROCESSES[process]
         quad = {q[0]: q for q in self._quad}
         self._comps, n_eff = [], []
         for n0, occ, amp in comps:
@@ -200,7 +200,7 @@ class Evolution:
                     dc[f] = own - other
                     secs.append(((1 + own - other + x.max()) / 2, other, tuple(dc)))
                 else:
-                    secs.append(ch.sector((tuple(occ[i]) if ch.kind == 'pair' else occ[i][0]) if ch.explicit else None))
+                    secs.append(ch.sector((tuple(occ[i]) if ch.kind == 'pair' else occ[i][0]) if ch.explicit else None, fc))
             m = tuple(s[1] for s in secs)
             self._comps.append((tuple(s[2] for s in secs), n0 + r * sum(m), m, amp))
             n_eff.append([2 * s[0] + 2 * s[1] for s in secs] + [sum(2 * s[0] + 2 * s[1] for s in secs)])
@@ -208,14 +208,16 @@ class Evolution:
         w, n_eff = w / w.sum(), np.array(n_eff, float)
         mean = w @ n_eff
         self._n_eff = np.maximum(mean + 6 * np.sqrt(w @ (n_eff - mean) ** 2), 1e-9)
-        self._m0 = np.append(np.max([c[2] for c in self._comps], 0), max(sum(c[2]) for c in self._comps))
+        # state transfer: the whole su(2) ladders of the input sectors
+        tops = [[d[0] for d in c[0]] for c in self._comps] if fc else [c[2] for c in self._comps]
+        self._m0 = np.append(np.max(tops, 0), max(sum(x) for x in tops))
         self._e_max = max(c[1] for c in self._comps)
         self._n0_max = max(n0 for n0, _, _ in initial)
         self._index = defaultdict(list)
         for fam in {(d, e) for d, e, _, _ in self._comps}:
             self._index[self._mask(fam[0])].append(fam)
-        self._auto, self._fitted = cutoff is None, -np.inf
-        cuts = self._guess() if cutoff is None else np.broadcast_to(np.asarray(cutoff, int), (len(self.chains) + 1,))
+        self._auto, self._fitted = cutoff is None and not fc, -np.inf
+        cuts = np.zeros(len(self.chains) + 1, int) if fc else self._guess() if cutoff is None else np.broadcast_to(np.asarray(cutoff, int), (len(self.chains) + 1,))
         self._rebuild(cuts, self._cap(0))
 
     def _mask(self, d):
@@ -231,6 +233,8 @@ class Evolution:
         return tuple(d)
 
     def _cap(self, N):
+        if self.process == 'fc':
+            return int(self._m0[-1])
         return int(np.floor((max(N, 0) + self._e_max) / (1 if self.process == 'twm' else 2))) + 10
 
     def _rebuild(self, cuts, cap):
@@ -360,7 +364,8 @@ class Evolution:
             self._fit(N)
             return [N], [1.0], None
         lam = abs(alpha) ** 2
-        Ms, ws = _number_nodes(lam, ('spline' if self._load(lam) > 0.1 else 6) if nodes is None and lam > 100 else _rule(lam, nodes, 100))
+        auto = 'spline' if self.process == 'fc' or self._load(lam) > 0.1 else 6
+        Ms, ws = _number_nodes(lam, auto if nodes is None and lam > 100 else _rule(lam, nodes, 100))
         self._fit(max(Ms) + 2 * self.grid.r)
         return Ms, ws, alpha
 
@@ -372,7 +377,10 @@ class Evolution:
 
     def edge_weight(self, N=0):
         """Largest population (over chains, blocks and times) of the outermost excitation shell of
-        a chain with the drive in |N>, which bounds the truncation error of the cutoffs."""
+        a chain with the drive in |N>, which bounds the truncation error of the cutoffs (0 for state
+        transfer, which has none)."""
+        if self.process == 'fc':
+            return 0.0
         self._fit(N)
         return self._edge(N).max()
 
@@ -432,14 +440,15 @@ class Evolution:
         """
         Distribution of the signal photon number N_1 of `chain` (of the pairs Σ m over all chains
         if None), for a Fock or coherent drive (the latter averaged as in expect). single=True
-        gives that of one mode of a collective chain (exact marginal of its n modes).
+        gives that of one mode of a collective chain (exact marginal of its n modes). State
+        transfer: of the converted a_1 photons.
         """
         if any(c == chain and f == 0 for c, f, *_ in self._quad):
             raise ValueError('The signal of a seed averaged by quadrature has no distribution (seed_nodes="poisson")')
         Ms, ws, _ = self._nodes(N, alpha, nodes)
         runs = list(self._runs(Ms, ws))
         g, states = self._fock(runs, max(Ms))
-        parts = [(w, (g.m_sum if chain is None else g.numbers(self._place(fam[0], S), chain)).astype(int),
+        parts = [(w, (g.m_sum if chain is None else g.numbers(self._place(fam[0], S), chain, g.fc)).astype(int),
                   abs(states[fam, float(M), S]) ** 2) for fam, M, S, w in runs]
         size = max(q.max() for _, q, _ in parts) + 1
         res = sum(w * np.stack([np.bincount(q, x, minlength=size) for x in p]) for w, q, p in parts)

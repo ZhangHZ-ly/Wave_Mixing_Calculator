@@ -70,14 +70,13 @@ def analyze_expression_terms(
     target_order,
     entries: Optional[Dict[str, Any]] = None,
     process: str = 'twm_dc',
-) -> Tuple[Any, List[Dict[str, Any]], Any]:
+) -> Tuple[Any, List[Dict[str, Any]]]:
     """
     Analyzes an expression across each additive term to determine required
     evolved operator order and identify any saved named expressions with
     insufficient perturbation order; `entries` are the table entries by name (see table_entries).
-    Returns (evolved order, insufficient items, function order); the function order is the
-    truncation order needed by functions / powers / divisors of evolved operators (-1 if none).
-    Both orders are None if the input is not fully analysable (e.g. diff).
+    Returns (evolved order, insufficient items); the order is None if the input is not fully
+    analysable (e.g. diff).
     """
     is_dc = process != 'twm_fc'
     # base orders of the process (FWM: χ of order 2, TWM: 1; the drive of order -1 in both)
@@ -286,7 +285,6 @@ def analyze_expression_terms(
         fwm_top = FWM_SOLVER.get_sol(FWM_SOLVER.orders[-1])
         fwm_caps = (fwm_top[0].order, fwm_top[1].order)
     max_evolved_needed = -1
-    max_func_needed = -1
     insufficient_items: List[Dict[str, Any]] = []
     seen_warnings = set()
 
@@ -296,7 +294,7 @@ def analyze_expression_terms(
         the leading orders of the others; an expanded factor keeps the relative accuracy of its
         base, which is required recursively.
         """
-        nonlocal max_evolved_needed, max_func_needed
+        nonlocal max_evolved_needed
         for raw_factors in terms:
             parsed_factors = []
             total_lo_sum = S.Zero
@@ -324,7 +322,6 @@ def analyze_expression_terms(
                     base = _expanded_base(f_node, sign_mult)
                     if base is not None:
                         base_node, base_lo = base
-                        max_func_needed = max(max_func_needed, req_order)
                         _require(expand_additive_products(base_node), base_lo + req_order_raw - eff_lo)
                         continue
 
@@ -362,9 +359,9 @@ def analyze_expression_terms(
 
     _require(expanded_terms, as_order(target_order))
     if unmodeled[0]:
-        return None, insufficient_items, None
+        return None, insufficient_items
 
-    return max_evolved_needed, insufficient_items, max_func_needed
+    return max_evolved_needed, insufficient_items
 
 
 def insufficient_orders(text: str, order: int, entries: Dict[str, Any], process: str) -> List[Dict[str, str]]:

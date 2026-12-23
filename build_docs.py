@@ -19,7 +19,7 @@ GITHUB = 'https://github.com/ZhangHZ-ly/Wave_Mixing_Calculator/blob/main/'
 TABS = [
     ('README.md', 'overview', 'Overview'),
     ('op_pattern.md', 'op_pattern', 'Layer 1 · Patterns'),
-    ('pattern_form.md', 'pattern_perturb', 'Layer 2 · PF & PE'),
+    ('pattern_perturb.md', 'pattern_perturb', 'Layer 2 · PF & PE'),
     ('wave_mixing.md', 'wave_mixing', 'Layer 3 · Wave mixing'),
     ('fock_numerics.md', 'numerics', 'Fock numerics'),
     ('other_models.md', 'other', 'Other models'),

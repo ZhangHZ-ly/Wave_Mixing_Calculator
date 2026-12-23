@@ -35,7 +35,6 @@ from ...pattern_perturb.pattern_form import PF, _vpk
 from ...dsolve_pm import dsd1, dsd2
 from ...wm_variables import t_, nlc, pm, nm, gain
 from .multimode import MultimodeCOP
-from .wm_processor import pe_scope
 from .wm_wrapper import WMWrapper
 from .wm_solver import FWMSolver
 
@@ -46,8 +45,8 @@ class MultimodeNumProd(HermitianOperator):
     """
     Pair-local sum Σ_modes N_1^p N_2^q of the two weak modes of every pair.
 
-    The NumShift behavior of this operator is not yet defined,
-    but in the truncation circumstance this can be neglected.
+    The NumShift behavior of this operator is not yet defined, since it is only used in
+    FWMSolver2.hamiltonian_expr for display; the solution does not depend on it.
     """
 
     def __new__(cls, name1, name2, p=1, q=1):
@@ -192,11 +191,8 @@ class FWMSolver2:
     @cached_property
     def phase(self):
         """e^{iφ} = a_0 N_0^{-1/2} of the output drive, to relative order 1/N_0."""
-        p = self.processor
         a0 = self.get_sol()[0].with_order(1, False)
-        with pe_scope():
-            p.func_order = 3
-            return a0 @ (a0.adjoint() @ a0) ** Rational(-1, 2)
+        return a0 @ (a0.adjoint() @ a0).pow(Rational(-1, 2), 3)  # order 3 is all the product with a0 keeps
 
     def quadrature(self, u=Symbol('u')):
         """X = (y_1 - y_2)/√2, y_1 = u a_1 e^{-iφ} + h.c., y_2 = a_2 e^{-iφ} + h.c., |u| = 1

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import io
 import re
+import threading
 import tokenize
 
 from dataclasses import dataclass, field
@@ -67,6 +68,24 @@ def validate_input_identifiers(expr_str: str, local_dict: dict):
                     f"variables with a space / '@' (multimode product) or '*' (single-mode product)."
                 )
 
+
+
+# order of every object of the table entries, the same for all requests (an object keeps one order;
+# the frontend gives an object of another order another object id)
+_ORDERS: Dict[Any, Any] = {}
+_ORDERS_LOCK = threading.Lock()
+
+
+def register_orders(p, orders: Dict[Any, Any]) -> None:
+    """Enters the orders of objects in the shared expander of the processor `p` (ValueError if an object had another order)."""
+    with _ORDERS_LOCK:
+        for obj, v in orders.items():
+            if (known := _ORDERS.setdefault(obj, v)) != v:
+                raise ValueError(f"'{obj}' is used with the order {known} elsewhere: an object keeps its order, "
+                                 f"give an entry of another order another object id.")
+        new = {obj: v for obj, v in orders.items() if v != 0 and p.pe.assumptions.get(obj) != v}
+        if new:
+            p.pe.update(new, keep_cache=True)
 
 
 @dataclass
@@ -135,15 +154,10 @@ def build_context(
 
     entries, by_id = table_entries(symbols, operators, named_expressions)
     # an analysis that is not complete falls back to its target order
-    evolved_order, func_order = -1, -1
+    evolved_order = -1
     for src, target, src_entries in targets:
-        ev, _, fn = analyze_expression_terms(src, target, entries if src_entries is None else src_entries, process)
-        if ev is None:
-            ev = fn = ceiling(target)
-        evolved_order, func_order = max(evolved_order, ev), max(func_order, fn)
-    # truncation order of functions / powers of inexact operator expressions
-    func_order = max(evolved_order, func_order)
-    p.func_order = func_order
+        ev, _ = analyze_expression_terms(src, target, entries if src_entries is None else src_entries, process)
+        evolved_order = max(evolved_order, ceiling(target) if ev is None else ev)
     sol = tuple(_sm(w) for w in getattr(s, 'evolved_ops', s.get_sol)(evolved_order))
 
     init_ops = {k: _sm(p.init_ops[k]) if degenerate else p.init_ops[k] for k in INITIAL_KEYS}
@@ -175,8 +189,7 @@ def build_context(
                 custom_orders[obj] = as_order(d['order'])
             except Exception:
                 pass
-    if custom_orders:
-        p.pe.update(custom_orders)
+    register_orders(p, custom_orders)
 
     def _resolve_mode_name(item) -> str:
         if isinstance(item, WMWrapper):
@@ -264,11 +277,11 @@ def build_context(
                 x = Dummy()
                 fx = sympify(fn(x))
                 if fx.is_Pow and fx.base == x:
-                    return item ** fx.exp
+                    return item.pow(fx.exp)
                 if item.b_left is not None:
                     raise ValueError(f"{getattr(fn, '__name__', 'A function')} of operators: the leading part "
                                      "of its argument must be free of ladder operators.")
-                return p.expand_func_d(fn, func_order, item)
+                return p.expand_func_d(fn, None, item)
             raw_item = item.expr if isinstance(item, WMWrapper) else item
             return WMWrapper.from_val(fn(sympify(raw_item)), p)
         return _inner
@@ -374,7 +387,7 @@ def build_context(
         entries=entries, by_id=by_id, objects=objects, base=dict(local_dict), presets=presets,
     )
     # the coherent amplitude of the drive is of the drive's order (as the coherent assertion sets it)
-    p.pe.update({coherent_alpha(ctx): p.base_orders[p.nd.name]})
+    register_orders(p, {coherent_alpha(ctx): p.base_orders[p.nd.name]})
     return ctx
 
 

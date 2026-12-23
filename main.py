@@ -40,7 +40,6 @@ import build_docs
 from calculator import common
 from calculator.stored import StoredMissing, collect_stored, pack
 from calculator.simp_store import open_store
-from cas_qwm.parametric_multimode import pe_scope
 from cas_qwm.pattern_perturb import set_simp_store
 
 app = FastAPI(title="Quantum Operator Calculator")
@@ -86,7 +85,7 @@ def _client_ids(ids) -> List[str]:
 
 
 def _calc(f):
-    # computations run concurrently (interleaved by the GIL), each in its own PE scope; errors are
+    # computations run concurrently (interleaved by the GIL) on the shared expanders; errors are
     # answered with status 400 (their text as the detail), saved expressions the browser has to send
     # (stored objects) are asked for with status 409, and those rebuilt from their source inputs are
     # returned with the result ('stored': {id: stored object})
@@ -94,8 +93,7 @@ def _calc(f):
     def run(*args, **kwargs):
         try:
             rebuilt = collect_stored()
-            with pe_scope():
-                res = f(*args, **kwargs)
+            res = f(*args, **kwargs)
             if rebuilt and isinstance(res, dict):
                 res['stored'] = dict(zip(_client_ids(rebuilt), rebuilt.values()))
             return res

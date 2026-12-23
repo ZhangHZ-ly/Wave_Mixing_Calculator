@@ -76,7 +76,7 @@ PatternForm({}, sin(a))
 ## `PE` — perturbative expander
 
 ```python
-PE(assumptions)
+PE(assumptions=None, cache_cap=1 << 14, cache_rotate=True)
 ```
 
 Expands expressions perturbatively, given the order of each symbol or operator in the `assumptions` dict:
@@ -90,21 +90,35 @@ Expands expressions perturbatively, given the order of each symbol or operator i
 
 Non-integer orders (e.g. `-1/2`) are allowed. Functions are expanded as multivariate Taylor series, taking operator ordering into account.
 
+The dict items then get sympified and saved as the `assumptions: dict` property of the expander object. Unincluded symbols are considered as 0-order.
+
+An expander categorizes the variable types in three kinds:
+
+| Kind | Order of an expression of the kind | Types by default |
+|---|---|---|
+| `'c'` constant | Always 0. | `FermionPat` |
+| `'s'` symbol | Its own entry in `assumptions`. | `Symbol` |
+| `'p'` pattern | The entry of its mode (the attribute `id`, by default `name`) times its total exponent (given by a function handle `fh` of the expression, default `lambda _: 1`). | `BosonPat` (identified by its `name`, multiplied by the sum of its `exps`) |
+
+Further types are added to one of these kind by `register` — see the class methods listed as follows.
+
 | Method | Description |
 |---|---|
+| `update(orders, clear=False, keep_cache=False)` | Add / change orders of symbols or modes (an order of 0 removes the entry); `clear=True` first drops all previous assumptions. Registered types are kept. A change clears the caches; with `keep_cache=True`, new entries do not (for objects not expanded yet). The `assumptions` dict is replaced rather than changed, so one `PE` can serve several threads. |
+| `register(type, category, ...)` | Teach the expander the order rule of a new expression kind (`'c'` constant, `'s'` symbol, `'p'` pattern). |
+| `register_algebra(alg, cancel=False)` | Hand the expressions recognized by a coefficient algebra over to it (see below); `cancel=True` removes it. The algebras are kept in a set. |
 | `expand_expr(expr, n)` | Generator of `(term, order)` pairs up to order `n` (kept per `(expr, n)` until the orders change). |
 | `leading_order(expr)` | `(leading_term, order)`. |
 | `expand_pf(pf, n, with_order=False)` | Expansion of a `PF` object up to order `n`. |
 | `lo_pf(pf)` | Leading-order part of a `PF` and its order. |
 | `lo_order_pf(pf)` | Leading order of a `PF` only (`oo` if it vanishes), without expanding it. |
 | `cohr_avr(expr, cohr_dict, n)` / `cohr_pf(pf, cohr_dict, n)` | Expectation value under coherent states `{mode: alpha}`, expanded up to order `n`. |
-| `loss_avr(expr, eta_dict, n)` / `loss_pf(pf, eta_dict, n)` | Loss on the modes of `eta_dict` (`{mode: η}`, transmissions of order 0): each mode mixed with a vacuum mode at a beam splitter, $a \to \sqrt\eta\,a + \sqrt{1-\eta}\,v$, and the vacuum modes traced out, up to order `n`. `loss_pf` returns a `PF` in the same operators: a pattern $a^e$ or $a^{\dagger e}$ gains $\eta^{e/2}$, and a function $f(\hat N)$ becomes its average over $M \sim \text{Binomial}(\hat N, \eta)$ (`loss_avr` yields the `(term, order)` pairs of a number-operator expression). The average is exact for polynomials in $\hat N$; other functions need a mode of negative order and are expanded in $1/\hat N$. Non-pattern-form terms (`npf`) of a lossy mode are not supported. |
-| `update(orders, clear=False)` | Add / change orders of symbols or modes (an order of 0 removes the entry); `clear=True` first drops all previous orders. Registered types are kept. |
-| `assumptions` | Plain `dict` of orders. Its keys and values are sympified (by `PE(assumptions)` and `update`), so store the entries as SymPy objects, e.g. `Symbol('a_1')` for a mode, or strings SymPy converts to them (`'a_1'`); attributes of other objects are not supported. `update` also accepts boson operators / patterns: their mode gets the order per unit of total exponent. |
-| `register(type, category, ...)` | Teach the expander the order rule of a new expression type (`'c'` constant, `'s'` symbol, `'p'` pattern). |
-| `register_algebra(alg, cancel=False)` | Hand the expressions recognized by a coefficient algebra over to it (see below); `cancel=True` removes it. The algebras are kept in a set. |
+| `loss_avr(expr, eta_dict, n)` / `loss_pf(pf, eta_dict, n)` | Loss on the modes of `eta_dict` (`{mode: η}`, transmissions of order 0): each mode mixed with vacuum at a beam splitter, $a \to \sqrt\eta\,a + \sqrt{1-\eta}\,v$, the vacuum traced out, up to order `n`. |
 | `handle_order_limits(handle, n_args=1)` | Analyse the order constraints of a function handle. |
 | `copy(cache=False)` | Copy of the expander. |
+| `clear_cache()` | Drop the cached leading orders and expansions. |
+
+Each cache (leading orders, expansions) holds two generations of `cache_cap` entries: when the new one is full it replaces the old one, and entries used meanwhile move back, so only entries unused for a generation are dropped. `cache_rotate=False` clears a full cache instead; `cache_cap=None` leaves it unbounded. Both are also attributes that can be changed later, e.g. `p.pe.cache_cap = 1 << 16` for a processor `p`.
 
 ```python
 >>> from cas_qwm import PE
@@ -129,7 +143,7 @@ eta*BP(a; 2)
 (x**2*sin(y), 2)
 ```
 
-Some coefficients are better expanded in their own canonical representation than as SymPy expressions, by a registered coefficient algebra. It provides `match(expr) -> bool`, `leading_order(expr) -> (term, order)` and `expand(expr, n) -> iterable of (term, order)`. `leading_order`, `expand_expr` and therefore `lo_pf` / `expand_pf` hand every matching expression to it. The orders stay entirely in the expansion step: `NumShift` and the `PF` products shift the number operators exactly, and the algebra expands the shifted coefficients when `PE` truncates them. `EllipticAlgebra` (`cas_qwm.jacobi.elliptic_algebra`) is such an algebra; `TWMDualSolver` uses it for its elliptic coefficients.
+Some coefficients are better expanded in their own canonical representation than as SymPy expressions, by a registered coefficient algebra. It provides `match(expr) -> bool`, `leading_order(expr) -> (term, order)` and `expand(expr, n) -> iterable of (term, order)`. `leading_order`, `expand_expr` and therefore `lo_pf` / `expand_pf` hand every matching expression to it. The orders stay entirely in the expansion step: `NumShift` and the `PF` products shift the number operators exactly, and the algebra expands the shifted coefficients when `PE` truncates them. `EllipticAlgebra` ([`cas_qwm.jacobi.elliptic_algebra`](other_models.md#elliptic-pf-coefficients--cas_qwmjacobielliptic_algebra)) is such an algebra; `TWMDualSolver` uses it for its elliptic coefficients.
 
 ## `perturb_rec`
 

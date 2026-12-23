@@ -11,55 +11,65 @@ from ...pattern_perturb import FockState
 from ...wm_variables import nm
 from ..sym_sol_wrapped.multimode import MultimodeNum, MultimodeNum2
 from ..sym_sol_wrapped.wm_wrapper import WMWrapper
+from .chains import Chain
 from .operators import Op, identity, diagonal, K_plus, K_minus, K_0, N_0, N_1, N_2
 
-__all__ = ['Layout', 'observable', 'initial_state', 'to_fock']
+__all__ = ['Layout', 'observable', 'to_fock']
 
 
 class Layout:
     """
-    Correspondence between the modes of a (down-conversion or FWM) processor and the chains of
-    an Evolution, named as by assert_mode_number(n, partially=True, observed): the explicit pairs
-    a_1_k, a_2_k (k = 1, 2, ...), a degenerate mode a_1_0 (further ones a_1_0_2, ...); `names`
-    {chain: (signal, idler) or name} overrides them. The single-mode operators a_1, a_2 of the
-    processor act on the degenerate mode, or else on the first pair; with observed=False, they
-    are the first pair itself, which keeps the names a_1, a_2. The multimode sums Σ run over all
-    the chains, or, in an expression with numbered explicit modes, over the collective chains
-    (and the pair a_1, a_2 with observed=False); a degenerate mode enters through the degenerate
-    map of assert_mode_number.
+    The modes of a processor as the chains of an Evolution, named as by
+    assert_mode_number(n, partially=True, observed). mismatch[k] is the phase mismatch of mode
+    index k: k = 0 the degenerate mode a_1_0 (None: none; FWM and state transfer have none, and
+    their sequences not starting with None are shifted to start at k = 1), k >= 1 the pair
+    a_1_k, a_2_k (state transfer: a_0_k, a_1_k; None: no such pair). collective: (n_modes,
+    mismatch) of groups of vacuum pairs, each evaluated as one chain (any number of modes at the
+    cost of one).
+    The single-mode operators a_1, a_2 of the processor act on the degenerate mode, or else on the
+    first pair; with observed=False they are one mode split off the first collective group, the
+    pair a_1, a_2. The multimode sums Σ run over all the chains, or, in an expression with
+    numbered explicit modes, over the collective chains (and the pair a_1, a_2 with
+    observed=False); a degenerate mode enters through the degenerate map of assert_mode_number.
+    chains: the degenerate mode, the pairs by k, the pair a_1, a_2, then the collective groups.
     """
 
-    def __init__(self, processor, chains, names=None, observed=True):
+    def __init__(self, processor, mismatch, collective=(), observed=True):
         from ..sym_sol_wrapped.wm_solver import fwm_processor  # deferred: wm_solver imports this package's parents
-        if not processor.dc:
-            raise ValueError('Only down-conversion and FWM processors have a numerical evolution')
-        self.processor, self.chains = processor, tuple(chains)
-        self.process = 'fwm' if processor is fwm_processor else 'twm'
+        self.processor = processor
+        self.process = 'fwm' if processor is fwm_processor else 'twm' if processor.dc else 'fc'
         self.drive = processor.nd.name
-        n1, n2 = processor.a[0].names
-        explicit = [i for i, c in enumerate(self.chains) if c.explicit]
-        degs = [i for i in explicit if self.chains[i].kind == 'degenerate']
-        names = dict(names or {})
-        pairs = [i for i in explicit if i not in degs]
+        n1, n2 = (sympify(x) for x in processor.a[0].names)
+        mismatch = list(mismatch)
+        if self.process != 'twm' and mismatch and mismatch[0] is not None:
+            mismatch.insert(0, None)
+        chains, names = [], {}
+        if mismatch and mismatch[0] is not None:
+            names[0] = (Symbol(f'{n1}_0'),)
+            chains.append(Chain('degenerate', float(mismatch[0])))
+        for k, dk in enumerate(mismatch[1:], 1):
+            if dk is not None:
+                names[len(chains)] = (Symbol(f'{n1}_{k}'), Symbol(f'{n2}_{k}'))
+                chains.append(Chain('pair', float(dk)))
+        groups = [(float(n), float(dk)) for n, dk in collective]
+        if any(n <= 0 for n, _ in groups):
+            raise ValueError('The mode number of a collective group must be positive')
         self.unnumbered = None
         if not observed:
-            if not pairs:
-                raise ValueError('observed=False needs a pair chain for the single-mode operators')
-            self.unnumbered = pairs.pop(0)
-            names.setdefault(self.unnumbered, (n1, n2))
-        for i in explicit:
-            if i not in names:
-                names[i] = ((Symbol(f'{n1}_0' + (f'_{degs.index(i) + 1}' if degs.index(i) else '')),)
-                            if i in degs else (Symbol(f'{n1}_{pairs.index(i) + 1}'),
-                                               Symbol(f'{n2}_{pairs.index(i) + 1}')))
-            nm_i = names[i] if isinstance(names[i], tuple) else (names[i],)
-            names[i] = tuple(sympify(x) for x in nm_i)[:1 if i in degs else 2]
-        self.names = names
+            if not groups or groups[0][0] < 1:
+                raise ValueError('observed=False needs a collective group of at least one mode')
+            self.unnumbered = len(chains)
+            names[self.unnumbered] = (n1, n2)
+            chains.append(Chain('pair', groups[0][1]))
+            groups[0] = (groups[0][0] - 1, groups[0][1])
+        chains += [Chain('collective', dk, n) for n, dk in groups if n > 0]
+        self.chains, self.names = tuple(chains), names
         self.modes = {x: (i, f) for i, ns in names.items() for f, x in enumerate(ns)}
         self.explicit = set(self.modes) - set(names.get(self.unnumbered, ()))
-        self.single = self.unnumbered if not observed else degs[0] if degs else (explicit[0] if explicit else None)
+        deg = bool(chains) and chains[0].kind == 'degenerate'
+        self.single = self.unnumbered if not observed else (0 if names else None)
         if self.single is not None:
-            self.modes[n1], self.modes[n2] = (self.single, 0), (self.single, int(not degs))
+            self.modes[n1], self.modes[n2] = (self.single, 0), (self.single, int(not deg))
 
     def factor(self, name, annihilation):
         """Op factor of the single-mode operator of `name`."""
@@ -162,7 +172,8 @@ def _key(layout, k, sums):
         return Op([(1, [layout.factor(k.name, k.is_annihilation)])])
     res, (i, *exps) = identity, k
     for e in exps:
-        A = sum((K_minus(c) if layout.processor.a[i].annih1 else K_plus(c)) for c in sums)
+        up = bool(layout.processor.a[i].annih1) == (layout.process == 'fc')
+        A = sum((K_plus(c) if up else K_minus(c)) for c in sums)
         res = res * A ** int(e)
         i = not i
     return res
@@ -190,11 +201,9 @@ def observable(w, layout: Layout, subs=None) -> Op:
     return sum(dict_op(d) * _key(layout, b, sums) for b, d in w.dict_repr.items())
 
 
-def initial_state(layout: Layout, fock: FockState = None, seeds=None) -> dict:
-    """
-    Keyword arguments `initial` and `seeds` of Evolution from a FockState of the drive and
-    explicit modes (default: their vacuum) and coherent seeds {mode: beta} of explicit modes.
-    """
+def _initial(layout: Layout, fock: FockState = None, seeds=None):
+    """Input components [(n_0, occs, amplitude)] over the explicit chains and coherent seeds
+    {(chain, field): beta} of an Evolution, from a FockState and seeds {mode: beta}."""
     explicit = [i for i, c in enumerate(layout.chains) if c.explicit]
     comps = {}
     if fock is None:
@@ -214,13 +223,14 @@ def initial_state(layout: Layout, fock: FockState = None, seeds=None) -> dict:
                     raise ValueError(f'Mode {name} of the FockState is not in the layout')
             key = tuple(tuple(occ[i]) if layout.chains[i].kind == 'pair' else occ[i][0] for i in explicit)
             comps[(n0, key)] = comps.get((n0, key), 0) + complex(amp)
-    return {'initial': [(n0, key, amp) for (n0, key), amp in comps.items()],
-            'seeds': {layout.modes[sympify(name)]: complex(beta) for name, beta in (seeds or {}).items()}}
+    return ([(n0, key, amp) for (n0, key), amp in comps.items()],
+            {layout.modes[sympify(name)]: complex(beta) for name, beta in (seeds or {}).items()})
 
 
-def to_fock(evolution, layout: Layout, N=0, time=0, tol=1e-14) -> FockState:
+def to_fock(evolution, N=0, time=0, tol=1e-14) -> FockState:
     """Evolved state as a FockState of the drive and the explicit modes (no collective chain), with
     the drive in |N> added to the input's drive numbers; time: index into the times."""
+    layout = evolution.layout
     if any(not c.explicit for c in layout.chains):
         raise ValueError('Collective chains have no FockState (use distribution)')
     if evolution._quad:

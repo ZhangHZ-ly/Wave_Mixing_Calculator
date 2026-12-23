@@ -15,9 +15,9 @@ All examples of this reference were run with SymPy 1.14 from the repository root
 ## Contents
 
 - [Installation and import](#installation-and-import) · [Quick start](#quick-start) · [Architecture](#architecture) · [Printing conventions](#printing-conventions) · [Exported names](#exported-names)
-- [`cas_qwm.op_pattern`](op_pattern.md): layer 1, single-mode operator patterns
-- [`cas_qwm.pattern_perturb`](pattern_form.md): layer 2, pattern form and perturbative expansion
-- [`cas_qwm.parametric_multimode`](wave_mixing.md): layer 3, wave-mixing solvers, `WMWrapper`, cascaded stages, grouped evaluation, FWM second order
+- [`cas_qwm.op_pattern`](op_pattern.md): single-mode operator patterns
+- [`cas_qwm.pattern_perturb`](pattern_perturb.md): pattern form and perturbative expansion
+- [`cas_qwm.parametric_multimode`](wave_mixing.md): wave-mixing solvers, `WMWrapper`, cascaded stages, grouped evaluation, FWM second order
 - [`cas_qwm.parametric_multimode.numeric`](fock_numerics.md): exact numerical evolution, Fock states (`FockState`)
 - [Other models](other_models.md): two strong inputs, OPO steady state, collective spins, high pump depletion
 
@@ -37,7 +37,7 @@ pip install numpy==2.5.5 scipy==1.18.1   # only for the modules below
 
 They are loaded on first use, so the rest of the package works without them.
 
-Run Python from the repository root (or add it to `PYTHONPATH`) and import from the package:
+Run Python from the repository root (or add it to `PYTHONPATH`), or copy the package into another environment with `python install_cas_qwm.py <env>` (a venv or conda directory, or its Python executable; run it again to update the copy, `--uninstall` deletes it, `--move` deletes the source package once the copy is checked). Then import from the package:
 
 ```python
 import cas_qwm
@@ -73,15 +73,15 @@ The result is the total signal photon number $n_m \sinh^2 g$, $g = \chi t|\alpha
 >>> from sympy import Rational
 >>> from cas_qwm import t_, nlc, nm
 >>> from cas_qwm.parametric_multimode import alpha_0
->>> from cas_qwm.parametric_multimode.numeric import Evolution, Layout, pair, initial_state, observable
+>>> from cas_qwm.parametric_multimode.numeric import Evolution, Layout, observable
 >>> a0, a1, a2 = s.get_sol(1)
 >>> n0 = (a0.adjoint() @ a0).eval_vacuum(['a_1', 'a_2']).eval_coherent(1).expr
 >>> n0
 -n_m*cosh(2*_t*χ*Abs(alpha_0))/2 + n_m/2 + Abs(alpha_0)**2
 >>> n0.subs({nm: 1, alpha_0: 20, nlc: Rational(1, 100), t_: 5}).evalf()     # 400 - sinh(1)**2
 398.618902154458
->>> ops, lay = s.processor.init_ops, Layout(s.processor, [pair()])
->>> E = Evolution([pair()], nlc=0.01, t=5, **initial_state(lay))
+>>> ops, lay = s.processor.init_ops, Layout(s.processor, (None, 0))
+>>> E = Evolution(lay, nlc=0.01, t=5)
 >>> E.expect(observable(ops['a_0'].adjoint() @ ops['a_0'], lay), alpha=20).real
 398.621368...
 ```
@@ -120,9 +120,9 @@ Every name below can be imported directly from `cas_qwm`.
 |---|---|
 | `op_pattern` | `BosonNum`, `BosonPat`, `NumShift`, `apply_num_shift`, `FermionPat`, `UidCommutator`, `extract_modes`, `check_num`, `in_boson_num`, `mul_pattern`, `redo_mul` |
 | `pattern_perturb` | `BSC`, `FSC`, `PF`, `pf`, `pf_add`, `PF0`, `PF1`, `PE`, `perturb_rec`, `FockState` |
-| `parametric_multimode` (`sym_sol_wrapped`) | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `pe_scope`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
-| `parametric_multimode.high_depletion` | `harmonic_layers`, `harmonic_terms`, `TWMLeadingLayer`, `signal_number`, `drive_number`, `difference_nrf`, `layer_coefficients`, `set_layer_cache`, `echo_dark_port`, `echo_fisher`, `signal_series`, `borel_pade`, `signal_number_bp`, `passage_moments`, `passage_density`, `passage_number`, `spectral_number` (only from `cas_qwm.parametric_multimode.high_depletion`) |
-| `parametric_multimode.numeric` | `Evolution`, `Chain`, `pair`, `collective`, `degenerate`, `Layout`, `observable`, `initial_state`, `to_fock` (loaded on first use) |
+| `parametric_multimode` (`sym_sol_wrapped`) | `a_p`, `a_s`, `a_i`, `t_`, `nlc`, `pm`, `nm`, `gain`, `g_hat`, `p2s`, `dsolve_pm1`, `dsolve_pm2`, `MultimodeCOP`, `MultimodeNum`, `MultimodeNum2`, `WMProcessor`, `twm_processors`, `fwm_processor`, `vac_pf`, `WMWrapper`, `WMSolver`, `TWMSolver`, `FWMSolver` |
+| `parametric_multimode.high_depletion` | `exact_series`, `layer_coefficients`, `layer_cumulants`, `set_layer_cache`, `signal_number`, `drive_number`, `drive_amplitude`, `difference_nrf`, `echo_dark_port`, `echo_fisher`, `chain_moment`, `taylor_moment` (only from `cas_qwm.parametric_multimode.high_depletion`) |
+| `parametric_multimode.numeric` | `Evolution`, `Layout`, `observable`, `to_fock` (loaded on first use) |
 | `parametric_multimode.grouped_evaluation` | `curves`, `surface`, `Curves`, `Surface`, `U`, `V` (only from this module) |
 | `jacobi` | `jacobi_sn`, `jacobi_cn`, `jacobi_dn`, `jacobi_epsilon` |
 | `twm_dual_stimulated` | `TWMDualSolver`, `exact_fock_apply` |

@@ -25,7 +25,7 @@ Calculation responses of Tab 2 and Tab 3 carry a `result_id` (the last 256 resul
 ### Table entries
 
 - Each entry of `symbols` and `operators` may carry its table `id` (the value of the saved expressions' `refs`) and `hidden` (no name: found only through `refs`).
-- `obj_id` names the object of a custom symbol (shared by the names of one symbol) or custom operator (default: its name). Different objects (symbols or operators) displayed alike are refused.
+- `obj_id` names the object of a custom symbol (shared by the names of one symbol) or custom operator (default: its name, with its order appended if not 0). An object keeps one order for all requests of a server process: an entry of another order needs another `obj_id`. Different objects (symbols or operators) displayed alike are refused.
 - Preset objects are named by the entries carrying their key: `builtin_key` of a symbol (`nlc`, `pm`, the coherent amplitudes, which keep their general definitions), `key` of an operator (`t`, `g`, `n_m` and `a_0`–`a_2` with `"type": "preset"`; `a_p`, `a_s`, `a_i` with `"type": "evolved_op"`). A key no entry carries is its own name.
 - Custom boson operators (`"type": "operator"`) take their `order`; fermions are of order 0.
 

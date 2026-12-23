@@ -52,15 +52,11 @@ def plot_assertions(req: Dict[str, Any]) -> Dict[str, Any]:
 
 def _evaluated(req: Dict[str, Any]):
     """
-    (context, time form, gain form) of a request under the Plot Output assertions, cached with the
-    PE and function order of the evaluation (set again on reuse).
+    (context, time form, gain form) of a request under the Plot Output assertions, cached.
     """
     key = json.dumps({k: v for k, v in req.items() if k != 'use_gain'}, sort_keys=True, default=str)
     if (hit := _CACHE.get(key)) is not None:
-        *res, pe, func_order = _remember(_CACHE, key, hit)
-        p = res[0].solver.processor
-        p.pe, p.func_order = pe.copy(cache=True), func_order
-        return tuple(res)
+        return _remember(_CACHE, key, hit)
     ctx = prepare_evaluation(req['text'], req['order'], req['symbols'], req['operators'],
                              req['named_expressions'], process=req['process'], mismatch=req['mismatch'],
                              single_mode=req['single_mode'], degenerate=req['degenerate'])
@@ -68,8 +64,7 @@ def _evaluated(req: Dict[str, Any]):
     if any(isinstance(o, (FermionOp, FermionPat)) or o.name not in _BASE_MODES for o in ops):
         raise ValueError('Plot Output accepts only expressions without custom boson / fermion modes')
     res = (ctx, *evaluate_context(ctx, req['order'], plot_assertions(req)))
-    p = ctx.solver.processor
-    _remember(_CACHE, key, (*res, p.pe, p.func_order))
+    _remember(_CACHE, key, res)
     return res
 
 

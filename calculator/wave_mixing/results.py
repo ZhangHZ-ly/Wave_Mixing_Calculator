@@ -77,9 +77,8 @@ def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order:
     leading_order = val_t.lo  # a vanishing result: order 0
     if leading_order is S.Infinity:
         leading_order = S.Zero
-    # with the orders of the evaluation (a copy of its PE without caches), set again when saved
     rid = keep_result(RESULTS, {'val_t': val_t, 'val_g': val_g, 'solver': s, 'order': res_order,
-                                'disp_subs': ctx.disp_subs, 'pe': s.processor.pe.copy()})
+                                'disp_subs': ctx.disp_subs})
     return {
         'result_id': rid,
         'latex': latex_g if use_gain else latex_t, 'latex_t': latex_t, 'latex_g': latex_g,
@@ -95,7 +94,6 @@ def save_result_variable(result_id: str, def_id: str) -> Optional[WMWrapper]:
     store = RESULTS.get(result_id)
     if store is None:
         return None
-    store['solver'].processor.pe = store['pe'].copy()
     return save_wm_variable(def_id, store['val_t'], store['solver'], order=store['order'])
 
 

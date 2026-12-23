@@ -1,3 +1,5 @@
+"""Harmonic layers of Fock-sector moments (from the exact 1/N_0 series of `moments`), their cumulants, and the
+moments they give for Fock and coherent drives."""
 import os
 import pickle
 from fractions import Fraction as Fr
@@ -6,95 +8,29 @@ from math import ceil, factorial, prod
 from pathlib import Path
 import mpmath
 import numpy as np
-from sympy.core.singleton import S
-from sympy.core.numbers import I, Rational, oo
-from sympy.core.symbol import Dummy
-from sympy.functions.elementary.exponential import exp
-from sympy.functions.elementary.miscellaneous import sqrt
-from sympy.physics.quantum.dagger import Dagger
-from sympy.series.limits import limit
-from ...wm_variables import a_p, a_s, a_i, t_, nlc
-from ...pattern_perturb import PF
-from ...pattern_perturb.pattern_form import _vpk
-from ..sym_sol_wrapped.wm_solver import twm_processors
-from ..sym_sol_wrapped.wm_wrapper import WMWrapper
+from sympy.core.symbol import Symbol
+from sympy.polys.domains import QQ
+from sympy.polys.rings import ring
 from .moments import moment_series
 from .orbit_twa import orbit_twa, _series as _twa_series
 
-__all__ = ['TWMLeadingLayer', 'layer_coefficients', 'set_layer_cache', 'signal_number', 'drive_number',
-           'difference_nrf', 'echo_dark_port', 'echo_fisher']
+__all__ = ['exact_series', 'layer_coefficients', 'layer_cumulants', 'set_layer_cache', 'signal_number',
+           'drive_number', 'drive_amplitude', 'difference_nrf', 'echo_dark_port', 'echo_fisher']
 
 
-class TWMLeadingLayer:
-    """
-    Leading harmonic layer of multimode down-conversion (Δk = 0, no loss): the terms
-    e^{2m g} N_0^{-m} of the drive and e^{(2m+1) g} N_0^{-m} of the weak fields
-    (g = χ t √N_0), summed over all perturbative orders.
-
-    `coeffs(m)`: their coefficients (a_0, a_1, a_2). In closed form, with E = e^g,
-    (_, c_1, c_2) = coeffs(0) and z = E² Ĉ / (4 N_0), Ĉ = `C_hat` = Σ c_1† c_1:
-    a_0 → a_0 (1 - z) / (1 + z), a_1 → E c_1 / (1 + z), a_2 → E c_2 / (1 + z).
-    """
-
-    def __init__(self):
-        p = self.processor = twm_processors[True]
-        r = p.nd**Rational(-1, 2)
-        self._rn = WMWrapper(p, {(None,): PF({_vpk: r})})
-        self._u = WMWrapper(p, {(None,): PF({((a_p,), ()): r})})
-        half = {(None,): PF({_vpk: S.Half})}
-        mix = {(None,): PF({((a_p,), ()): -I * r / 2})}
-        self._c = [(p.init_ops['a_0'],
-                    WMWrapper(p, {a_s: half, Dagger(a_i): mix}),
-                    WMWrapper(p, {a_i: half, Dagger(a_s): mix}))]
-        c1 = self._c[0][1]
-        self.C_hat = (c1.adjoint() @ c1).apply(p.n_simp)
-
-    def coeffs(self, m: int) -> tuple:
-        """Coefficients (a_0, a_1, a_2) of e^{2m g}, e^{(2m+1) g}, e^{(2m+1) g}."""
-        p = self.processor
-        while len(self._c) <= m:
-            n = len(self._c)
-            Y, X, U = map(list, zip(*self._c))
-            y = (self._rn @ p.d_add(*(X[q] @ U[n - 1 - q] for q in range(n)))) * (-I / (2 * n))
-            y = y.expand(2 * n - 1).apply(p.n_simp)
-            Y.append(y)
-            r1 = (self._rn @ p.d_add(*(Y[k] @ U[n - k].adjoint() for k in range(1, n + 1)))) * (-I)
-            r2 = (self._rn @ p.d_add(*(X[n - k].adjoint() @ Y[k] for k in range(1, n + 1)))) * (-I)
-            c = S.One / (4 * n * (n + 1))
-            x = ((r1 * (2 * n + 1) - I * (self._u @ r2.adjoint())) * c).expand(2 * n)
-            u = ((r2 * (2 * n + 1) - I * (self._u @ r1.adjoint())) * c).expand(2 * n)
-            self._c.append((y, x.apply(p.n_simp), u.apply(p.n_simp)))
-        return self._c[m]
-
-    def sol(self, mode: int, m_max: int) -> WMWrapper:
-        """The leading layer of mode `mode` (0, 1, 2) summed up to m = m_max, as a function of t."""
-        p = self.processor
-        gc = nlc * sqrt(p.nd)
-        k0 = 0 if mode == 0 else 1
-        return p.d_add(*(self.coeffs(m)[mode].apply(
-            lambda t, k=2 * m + k0: t * exp(k * gc * t_)) for m in range(m_max + 1)))
-
-    def n_series(self, k_max: int) -> list:
-        """
-        Coefficients n_k of <N_1> = Σ_k n_k e^{(2k+2) g} N_0^{-k} (one weak mode, vacuum weak
-        fields, coherent drive with N_0 → ∞), k = 0, ..., k_max.
-        """
-        p = self.processor
-        al = Dummy('alpha', positive=True)
-        out = []
-        for k in range(k_max + 1):
-            X = [self.coeffs(m)[1] for m in range(k + 1)]
-            w = p.d_add(*(X[q].adjoint() * X[k - q] for q in range(k + 1)))
-            v = w.eval_vacuum([a_s, a_i]).eval_coherent(4 * k + 4, al)
-            e = v.as_scalar if v.as_scalar is not None else v.expr
-            out.append(limit(e * al**(2 * k), al, oo))
-        return out
+def _default_dir():
+    root = Path(__file__).resolve().parents[3]
+    if root.name not in ('site-packages', 'dist-packages'):
+        return root / 'cache' / 'high_depletion'
+    user = os.environ.get('LOCALAPPDATA' if os.name == 'nt' else 'XDG_CACHE_HOME')
+    return (Path(user) if user else Path.home() / '.cache') / 'cas_qwm' / 'high_depletion'
 
 
-_cache = {'dir': Path(__file__).resolve().parents[3] / 'cache' / 'high_depletion',
+_cache = {'dir': _default_dir(),
           'workers': max(min((os.cpu_count() or 2) // 2, 8), 1)}
 _GRID = 40
-_VERSION = 1
+_VERSION = 2
+_OBS = ('n1', 'a0')
 
 
 def set_layer_cache(path=None, workers=None):
@@ -131,13 +67,20 @@ def _falling(P):
     return out
 
 
-def _fit(eps, n_m, L):
+def _lead(n_m, observable, K):
+    if observable == 'n1':
+        return Fr(4 * (-1) ** (K - 1) * K * prod(range(n_m, n_m + K)), 16 ** K)
+    return Fr(1) if K == 0 else Fr(2 * (-1) ** K * prod(range(n_m, n_m + K)), 16 ** K)
+
+
+def _fit(eps, n_m, L, observable='n1'):
     lam = 1 - eps / 2
-    J = 3 * L + 2 if L <= 2 else 4 * L + 1
-    fs = moment_series(eps, J, L, n_m, _cache['workers'])
-    a = {K: fs[K - 1][(2 * lam * K, 0)] for K in range(1, J + 2)}
+    d = 1 if observable == 'n1' else 0
+    J = (3 * L + 2 if L <= 2 else 4 * L + 1) + 1 - d
+    fs = moment_series(eps, J, L, n_m, _cache['workers'], observable)
+    a = {K: fs[K - d][(2 * lam * K, 0)] for K in range(d, J + d + 1)}
     for K, v in a.items():
-        assert v * (16 * lam**3) ** K == 4 * lam**2 * (-1) ** (K - 1) * K * prod(range(n_m, n_m + K))
+        assert v * lam ** (3 * K - 2 * d) == _lead(n_m, observable, K)
     twa = {}
     if eps:
         if n_m != 1:
@@ -145,19 +88,20 @@ def _fit(eps, n_m, L):
         Y = _twa_series(float(eps), J + 1)[3][:, :, 0]
         twa = {(K, p): Fr(Y[K, p] * factorial(K) / 2 / float(16 * lam**3) ** K) for K in range(J + 1) for p in range(Y.shape[1])}
     tol = 0 if not eps else Fr(1, 10**9)
+    num = float if eps else (lambda v: v)
     poly, explicit = {}, {}
     for l in range(1, L + 1):
-        Kmax = J + 1 - l
+        Kmax = J + d - l
         R = {}
-        for K in range(1 - l, Kmax + 1):
-            f = fs[K - 1 + l]
+        for K in range(d - l, Kmax + 1):
+            f = fs[K - d + l]
             ps = {p for (e, p) in f if e == 2 * lam * K} | ({p for (k, p) in twa if k == K} if l == 1 else set())
             R[K] = {p: f.get((2 * lam * K, p), Fr(0)) - (twa.get((K, p), 0) if l == 1 else 0) for p in ps}
         pmax = max([p for K in R for p in R[K]] + [0])
-        r = {K: {p: R[K].get(p, Fr(0)) / a[K] for p in range(pmax + 1)} for K in range(1, Kmax + 1)}
-        scale = max([abs(v) for d in r.values() for v in d.values()] + [1])
+        r = {K: {p: R[K].get(p, Fr(0)) / a[K] for p in range(pmax + 1)} for K in range(d, Kmax + 1)}
+        scale = max([abs(v) for x in r.values() for v in x.values()] + [1])
         found = None
-        for K0 in range(1, Kmax - 2 * l):
+        for K0 in range(d, Kmax - 2 * l):
             ks = list(range(K0, Kmax + 1))
             polys, ok = {}, True
             for p in range(pmax + 1):
@@ -179,27 +123,27 @@ def _fit(eps, n_m, L):
         for p, P in polys.items():
             for m, c in enumerate(_falling(P)):
                 if abs(c) > tol * scale:
-                    poly[(l, p, m)] = float(c)
-        for K in range(1 - l, K0):
+                    poly[(l, p, m)] = num(c)
+        for K in range(d - l, K0):
             for p in range(pmax + 1):
-                v = R[K].get(p, Fr(0)) - (a[K] * polys[p](K) if K >= 1 and p in polys else 0)
+                v = R[K].get(p, Fr(0)) - (a[K] * polys[p](K) if K >= d and p in polys else 0)
                 if abs(v) > tol * scale:
-                    explicit[(l, K, p)] = float(v)
+                    explicit[(l, K, p)] = num(v)
         for j in range(min(L, J) + 1):
             for (e, p) in fs[j]:
                 x = e / (2 * lam)
-                if x.denominator != 1 and ceil(j + 1 - x) <= L:
+                if x.denominator != 1 and ceil(j + d - x) <= L:
                     raise ArithmeticError('non-harmonic exponent in a kept layer')
     return {'poly': poly, 'explicit': explicit}
 
 
-def _cached_fit(eps, n_m, L):
-    name = f'v{_VERSION}_eps{eps.numerator}_{eps.denominator}_m{n_m}_L{L}.pkl'
+def _cached_fit(eps, n_m, L, observable='n1'):
+    name = f'v{_VERSION}_{observable}_eps{eps.numerator}_{eps.denominator}_m{n_m}_L{L}.pkl'
     d = _cache['dir']
     if d is not None and (d / name).exists():
         with open(d / name, 'rb') as f:
             return pickle.load(f)
-    out = _fit(eps, n_m, L)
+    out = _fit(eps, n_m, L, observable)
     if d is not None:
         d.mkdir(parents=True, exist_ok=True)
         with open(d / name, 'wb') as f:
@@ -208,22 +152,26 @@ def _cached_fit(eps, n_m, L):
 
 
 @lru_cache(maxsize=None)
-def _grid_fit(k, n_m, L):
-    return _cached_fit(Fr(k, _GRID), n_m, L)
+def _grid_fit(k, n_m, L, observable='n1'):
+    return _cached_fit(Fr(k, _GRID), n_m, L, observable)
 
 
-def layer_coefficients(loss=0, n_m=1, layers=2) -> dict:
+def layer_coefficients(loss=0, n_m=1, layers=2, observable='n1') -> dict:
     """
-    Coefficients of layers 1, ..., `layers` of <Σ_j N_1j> from a Fock drive (computed from the exact 1/N_0 series
-    on first use and cached): {'poly': {(l, p, m): κ}, 'explicit': {(l, K, p): c}}; layer l contributes
-    N_0^{1-l} [Σ κ g^p θ^m G^{(m)}(θ) + Σ c g^p (16 λ³ θ)^K] (plus the orbit term with loss). With loss the
-    coefficients are interpolated in ε from the grid ε = k/40.
+    Coefficients of layers 1, ..., `layers` (up to 4; 1 with loss) of a Fock-sector moment, computed from the exact
+    1/N_0 series on first use and cached: {'poly': {(l, p, m): κ}, 'explicit': {(l, K, p): c}}. `observable`='n1':
+    <Σ_j N_1j>, layer l is N_0^{1-l} [Σ κ g^p θ^m G^{(m)}(θ) + Σ c g^p (16 λ³ θ)^K] (plus the orbit term with loss),
+    with loss interpolated in ε from the grid ε = k/40; 'a0' (no loss): the sector amplitude f_N of `moment_series`,
+    layer l is N_0^{-l} [Σ κ g^p θ^m F^{(m)}(θ) + Σ c g^p (16 θ)^K].
     """
-    if layers > (1 if loss else 4):
-        raise NotImplementedError('layers above 4 (1 with loss) are not implemented')
+    if observable not in _OBS:
+        raise ValueError(f'observable must be one of {_OBS}')
+    if layers > (1 if loss else 4) or (loss and observable != 'n1'):
+        raise NotImplementedError('layers above 4 (with loss: above 1, or another observable than n1) are not implemented')
     x = float(loss) * _GRID
     if abs(x - round(x)) < 1e-12:
-        return _grid_fit(int(round(x)), n_m, layers)
+        co = _grid_fit(int(round(x)), n_m, layers, observable)
+        return {part: {k: float(v) for k, v in co[part].items()} for part in co}
     k0 = min(max(int(np.floor(x)) - 2, 0), int(1.9 * _GRID) - 5)
     ks = list(range(k0, k0 + 6))
     fits = [_grid_fit(k, n_m, layers) for k in ks]
@@ -231,7 +179,85 @@ def layer_coefficients(loss=0, n_m=1, layers=2) -> dict:
     out = {}
     for part in ('poly', 'explicit'):
         keys = set().union(*(f[part] for f in fits))
-        out[part] = {key: float(sum(wi * f[part].get(key, 0.0) for wi, f in zip(w, fits))) for key in keys}
+        out[part] = {key: float(sum(wi * float(f[part].get(key, 0.0)) for wi, f in zip(w, fits))) for key in keys}
+    return out
+
+
+def layer_cumulants(layers=2, observable='n1') -> list:
+    """
+    [c_1, ..., c_layers] (no loss) as sympy polynomials in n, g and n_m: ln(1 + Σ_l N_0^{-l} P_l) = Σ_l N_0^{-l} c_l
+    at the harmonic θ^n, P_l the polynomial part of layer l (κ terms with θ^m G^{(m)} → n(n-1)...(n-m+1)).
+    c_l has total degree <= l + 1 in (n, n_m); it is interpolated from n_m = 1, ..., l + 2 and checked on n_m = l + 3.
+    """
+    R, e, n, g, M = ring('e,n,g,M', QQ)
+
+    def trunc(p):
+        return R({k: v for k, v in p.items() if k[0] <= layers})
+
+    def log1p(u):
+        out, term = R.zero, R.one
+        for k in range(1, layers + 1):
+            term = trunc(term * u)
+            out += term * QQ((-1) ** (k + 1), k)
+        return out
+
+    def cum(m):
+        co = _grid_fit(0, m, layers, observable)['poly']
+        P = R.zero
+        for (l, p, k), v in co.items():
+            ff = R.one
+            for i in range(k):
+                ff *= n - i
+            P += e**l * g**p * ff * QQ(v.numerator, v.denominator)
+        return log1p(P)
+
+    ms = list(range(1, layers + 4))
+    vals = {m: cum(m) for m in ms}
+    out = []
+    for l in range(1, layers + 1):
+        pts = ms[:l + 2]
+        part = lambda m: R({k: v for k, v in vals[m].items() if k[0] == l})
+        c = R.zero
+        for m in pts:
+            w = R.one
+            for o in pts:
+                if o != m:
+                    w *= (M - o) * QQ(1, m - o)
+            c += part(m) * w
+        for m in ms[l + 2:]:
+            if c.subs(M, m) != part(m):
+                raise ArithmeticError(f'c_{l} is not a polynomial of degree {l + 1} in n_m')
+        out.append(c.as_expr(Symbol('e'), Symbol('n'), Symbol('g'), Symbol('n_m')).subs(Symbol('e'), 1))
+    return out
+
+
+_series = {}
+
+
+def exact_series(J, n_m=1, loss=0, observable='n1') -> list:
+    """
+    The exact coefficients [f_0, ..., f_J] of a Fock-sector moment Σ_j N_0^{-j} f_j(g) (vacuum weak modes,
+    g = χ t √N_0), each f_j = {(e, p): c} for the terms c g^p e^{e g}; `observable` as in `moment_series` ('n1':
+    <Σ_j N_1j>; 'a0': the sector amplitude f_N), `loss` = ε rational ('n1', n_m = 1). Cached.
+    """
+    eps = Fr(loss) if isinstance(loss, (int, Fr)) else Fr(str(loss))
+    key = (eps, n_m, observable)
+    if key in _series and len(_series[key]) > J:
+        return _series[key][:J + 1]
+    d = _cache['dir']
+    tag = f'v{_VERSION}_series_{observable}_eps{eps.numerator}_{eps.denominator}_m{n_m}_J'
+    if d is not None and d.exists():
+        for f in d.glob(tag + '*.pkl'):
+            if int(f.stem[len(tag):]) >= J:
+                with open(f, 'rb') as fh:
+                    _series[key] = pickle.load(fh)
+                return _series[key][:J + 1]
+    out = moment_series(eps, J, J, n_m, _cache['workers'], observable)
+    _series[key] = out
+    if d is not None:
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / f'{tag}{J}.pkl', 'wb') as fh:
+            pickle.dump(out, fh)
     return out
 
 
@@ -249,23 +275,32 @@ def _shape_derivative(m, n_m, lam, th):
             * (_gamma_mean(m, m + 1, n_m, th) - (m + 1) * _gamma_mean(m, m + 2, n_m, th)))
 
 
-def _fock_signal(g, n, n_m, loss, layers, nq=100):
+def _amplitude_derivative(m, n_m, th):
+    if m == 0:
+        return 2 * _gamma_mean(0, 1, n_m, th) - 1
+    return 2 * (-1)**m * mpmath.factorial(m) * th**m * _gamma_mean(m, m + 1, n_m, th)
+
+
+def _sector(g, n, n_m, loss, layers, observable='n1', nq=100):
     lam, th = _theta(g, n, loss)
-    out = 4 * lam**2 * n * th**(-n_m) * mpmath.hyperu(n_m + 1, n_m, 1 / th) * n_m
+    if observable == 'n1':
+        out, d, shape = 4 * lam**2 * n * th**(-n_m) * mpmath.hyperu(n_m + 1, n_m, 1 / th) * n_m, 1, _shape_derivative
+    else:
+        out, d, shape = _amplitude_derivative(0, n_m, th), 0, lambda m, n_m, lam, th: _amplitude_derivative(m, n_m, th)
     if layers:
-        co = layer_coefficients(loss, n_m, layers)
+        co = layer_coefficients(loss, n_m, layers, observable)
         ds = {}
         for (l, p, m), c in co['poly'].items():
             if m not in ds:
-                ds[m] = _shape_derivative(m, n_m, lam, th)
-            out += n**(1 - l) * c * g**p * ds[m]
+                ds[m] = shape(m, n_m, lam, th)
+            out += n**(d - l) * c * g**p * ds[m]
         for (l, K, p), c in co['explicit'].items():
-            out += n**(1 - l) * c * g**p * (16 * lam**3 * th)**K
+            out += n**(d - l) * c * g**p * (16 * lam**3 * th)**K
         if loss:
             x, w = np.polynomial.laguerre.laggauss(nq)
             eu = orbit_twa(round(float(loss), 15)).U(float(th) * x) @ w
             out += sum(g**p * eu[p] for p in range(len(eu))) / 2
-    return out / n_m
+    return out / n_m if observable == 'n1' else out
 
 
 def _drive_average(one, n0, loss, nodes):
@@ -280,6 +315,7 @@ def _drive_average(one, n0, loss, nodes):
 
 def signal_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24):
     """
+    First depletion only. For later lossless returns use spectral_number or chain_moment.
     <N_1> per weak mode (vacuum weak fields, n_m mode pairs, drive of n0 photons, g = χ t √n0) summed over the
     harmonic layers 0, ..., `layers` (default 2 without loss, up to 4; 1 with loss). Layer 0 is
     4 λ² N_0 θ^{-n_m} U(n_m + 1, n_m, 1/θ), θ = e^{2λg} / (16 λ³ N_0); `loss`: ε = γ / (χ √N_0), γ the
@@ -290,7 +326,7 @@ def signal_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24):
     if layers is None:
         layers = 1 if loss else 2
     g, n0 = mpmath.mpf(g), mpmath.mpf(n0)
-    one = lambda n: _fock_signal(g * mpmath.sqrt(n / n0), n, n_m, loss * mpmath.sqrt(n0 / n), layers)
+    one = lambda n: _sector(g * mpmath.sqrt(n / n0), n, n_m, loss * mpmath.sqrt(n0 / n), layers)
     if drive == 'fock':
         return float(one(n0))
     return _drive_average(one, n0, loss, nodes)
@@ -301,6 +337,18 @@ def drive_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24):
     s = lambda x: signal_number(x, n0, n_m, drive, loss, layers, nodes)
     integral = mpmath.quad(s, [0, g]) if loss else 0
     return float(n0 - n_m * (s(g) + loss * integral))
+
+
+def drive_amplitude(g, n0, n_m=1, layers=None, nodes=24):
+    """
+    <a_0>/α for a coherent drive |α>, |α|² = n0 (vacuum weak fields, n_m mode pairs, no loss), summed over the layers
+    0, ..., `layers` (default 2, up to 4) of the sector amplitude and averaged over the Poisson drive photon number
+    (Gauss–Charlier quadrature with `nodes` nodes). Layer 0 is <(1 - θX)/(1 + θX)>, X ~ Γ(n_m, 1).
+    """
+    if layers is None:
+        layers = 2
+    g, n0 = mpmath.mpf(g), mpmath.mpf(n0)
+    return _drive_average(lambda n: _sector(g * mpmath.sqrt(n / n0), n, n_m, 0, layers, 'a0'), n0, 0, nodes)
 
 
 def difference_nrf(g, n0, n_m=1, loss=0, efficiency=1, layers=None):

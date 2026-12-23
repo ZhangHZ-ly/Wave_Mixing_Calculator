@@ -47,6 +47,72 @@ MultimodeNum2(name1, name2, parity=0)
 Σ(1 + N_(a_1) + N_(a_2))
 ```
 
+## `WMProcessor`
+
+```python
+WMProcessor(dc=True, nlc_order=1)
+```
+
+Base processor shared by the wrappers and solvers of one process: it stores the mode structure, the perturbative expander (`pe`), and the low-level dict algebra. The strong driving field is of order $-1$ and the weak fields of order $0$; `nlc_order` is the order of $\chi$ ($1$ for three-wave mixing, $2$ for four-wave mixing). Module-level instances: `twm_processors` (`(WMProcessor(False), WMProcessor(True))`, indexed by `dc`) and `fwm_processor` (`WMProcessor(True, nlc_order=2)`).
+
+| Member | Description |
+|---|---|
+| `init_ops` | Input-operator wrappers at $t = 0$: `'a_0'`, `'a_1'`, `'a_2'` (and aliases `'a_p'`, `'a_s'`, `'a_i'`), the multimode canonical operator `'A'` and the multimode number operator `'N_t'`. |
+| `pe` | The processor's `PE`, shared by its solvers and wrappers; orders set by `pe.update` persist. |
+| `expand_func_d(func, order=None, *ds, with_order=False)` | Perturbative expansion of `func(*ds)` with `WMWrapper` arguments (without arguments, of the constant `func()` by `PE.expand_expr`), up to the order it is accurate to, $l_f + \min_j(o_j - l_j)$, with $l_f$ the leading order of `func(*ds)` and $o_j, l_j$ the accuracy and leading orders of the inexact arguments. `order` caps it; it is required if all arguments are exact. |
+| `expand_subs(expr, subs, order)` | Perturbative expansion, up to `order`, of a commutative expression (e.g. a function of number operators) with the objects that are keys of `subs` (number operators, multimode number operators, symbols) replaced by `WMWrapper`-convertible values; returns a `WMWrapper`. A value whose leading part is a scalar / number-operator expression may enter any function (expanded by `expand_func_d`); the other values must enter polynomially. |
+| `p2s(expr, xs=(t_,), simp=None)` | Product-to-sum transformation of hyperbolic (dc) or trigonometric (fc) functions of time, grouping terms by time dependence. |
+| `d_add(*ws)` | Sum of several wrappers, accurate to the lowest order of its terms (vanishing terms included). |
+| `d_mul(d0, d1, d2, mid=None, sc=False, order=S.Infinity)` | Accumulates the products of two `{tuple: PF}` dicts (with an optional middle operator `mid`) into `d0`; with a finite `order`, pairs whose leading orders already exceed it are skipped and every product is truncated there. |
+| `bd_swap`, `bp_swap`, `bt_swap`, `tp_swap`, `tcp_swap` | Commutation of single-mode operators, `PF` objects and multimode exponent tuples. |
+
+The module-level function `vac_pf(p, vac_mode)` evaluates the vacuum projection of a `PF` for one or several modes:
+
+```python
+>>> from cas_qwm import vac_pf, pf, BosonNum
+>>> vac_pf(pf((BosonNum('a_1') + 1)**2, as_dict=None), 'a_1').expr()
+1
+```
+
+## `WMWrapper`
+
+```python
+WMWrapper(processor, dict_repr=None, b_left=None, order=S.Infinity, truncate=True)
+WMWrapper.from_val(val, processor)
+```
+
+Container of multimode wave-mixing expressions: the solver outputs are `WMWrapper`s, and further expressions are built from them and from the input operators `processor.init_ops` with the operations below.
+
+Each wrapper records the order up to which it is accurate (`order`; $+\infty$ for an exact expression). A product of factors with leading orders $l_1, l_2$ and accuracy orders $o_1, o_2$ is accurate to $l_1 + l_2 + \min(o_1 - l_1,\, o_2 - l_2)$, a sum to the lowest order of its terms; terms beyond that order are dropped automatically.
+
+| Member | Description |
+|---|---|
+| `@` | **Multimode product**: paired weak-field operators are summed over all modes, e.g. `dag(a_1) @ a_1` → $\sum_\text{modes}\hat N_1$. |
+| `*` | **Single-mode product**: paired weak-field operators belong to the same mode, e.g. $a_1^\dagger a_1 \to \hat N_1$. |
+| `+`, `-`, `/` by scalars, `**` | Usual algebra. |
+| `pow(power, order=None)` | `**` with a cap `order` on a non-integer power of an operator expression, which otherwise keeps the relative accuracy of the base (see `WMProcessor.expand_func_d`; `order` is required for an exact base). |
+| `adjoint()` | Hermitian adjoint. |
+| `expr` | Conversion to a SymPy expression. |
+| `order`, `lo` | Accuracy order ($+\infty$ if exact) and leading order ($+\infty$ if zero). |
+| `with_order(order, truncate=True)` | Copy with another accuracy order, truncated there when the order is lowered. |
+| `expand(order, with_order=False)` | Truncate / expand to a perturbative order; with `with_order=True`, yields `(term, order)` pairs. |
+| `eval_vacuum(vac_modes)` | (Partial) expectation value with the given weak modes (`'a_1'`, `'a_2'`, …) in vacuum. |
+| `eval_coherent(order=0)` | Expectation value with the driving field in a coherent state $\lvert \alpha\rangle$ (`alpha_0` or `alpha_2`), up to `order` but not beyond the accuracy order of the wrapper: the coherent average adds corrections of higher orders, which an inexact wrapper does not determine (e.g. $\hat N_0$ from `get_sol(2)` is accurate to order $1$). |
+| `seeded_separate(mode=1, vac_c=True, observed=False)` | (Partial) expectation value with one separate weak mode in the coherent state $\lvert \beta_j\rangle$ (the global symbol `beta_j`, $j$ the mode index). `mode`: the seeded mode (down-conversion: `1` the signal, `0` a degenerate mode; state transfer: `1` the signal, `0` the pump; FWM: the signal). `vac_c`: its partner in vacuum, otherwise in its own coherent state. `observed=True`: the single-mode operators of the expression are the seeded mode. The rest of each multimode sum keeps $n_m$ modes. |
+| `assert_mode_number(n=1, degenerate=False, mismatch=None, partially=False, observed=True)` | Replaces the multimode sums by $n$ explicit mode pairs ($n_m = n$), e.g. $\sum a_1 a_2 \to \sum_{k=1}^n a_{1,k} a_{2,k}$; options and mode names [below the table](#explicit-modes-of-assert_mode_number). Take single-mode products (`*`) after the conversion. |
+| `eval_state(fock=None, seeds=None)` | Expectation value over the explicit modes of `assert_mode_number(n, partially=True)`: `fock` is a normalised `FockState` of some of them (any superposition or entangled state), `seeds` $=$ `{mode: β}` puts others in coherent states, and the rest are in vacuum. The other modes stay in the sums (e.g. for `eval_vacuum`). A degenerate mode can only be observed through products taken after the conversion. |
+| `diff(*symbols, gc=None)` | Derivative (w.r.t. time or gain). |
+| `apply(f, on_npf=False)` | Apply `f` to every number-operator coefficient. |
+| `h.bch(a, n)` | Term $\frac{(it)^n}{n!}[h,[h,\dots[h,a]]]$ of the series $e^{iht} a e^{-iht}$, `h` being a Hamiltonian such as `solver.hamiltonian`; the series is in powers of $t$ (truncate a term in orders with `expand(order)`). |
+| `h.bch_sum(a, n)` | Sum of the BCH terms up to $n$. |
+
+### Explicit modes of `assert_mode_number`
+
+- Names: for $n = 1$ the modes keep the names `a_1`, `a_2`; otherwise they are `a_1_k`, `a_2_k` ($k = 1, \dots, n$), and the single-mode operators of the expression become those of $k = 1$. $n = 0$ leaves no mode in the sums.
+- `degenerate=True` (down-conversion): one of the $n$ modes is a degenerate mode `a_1` (signal = idler), which is then the single-mode one; the others are `a_1_k`, `a_2_k` ($k = 1, \dots, n - 1$).
+- `mismatch` $= (\Delta k_1, \Delta k_2, \dots)$: a phase mismatch per non-degenerate pair (a degenerate mode keeps $\Delta k$). **With `TWMSolver(mismatch=True)`, it only applies to the solutions up to order $1$ and to expressions linear in their sums** (it raises an error otherwise).
+- `partially=True` keeps the sums over the other modes ($n_m$ of them) and names the explicit modes `a_1_k`, `a_2_k` ($k = 1, \dots, n$) for every $n$, a degenerate one `a_1_0`. The single-mode operators of the expression become the first explicit mode (the degenerate one if any); with `observed=False` they keep the names `a_1`, `a_2` as one of the $n_m$ remaining modes.
+
 ## `TWMSolver` / `FWMSolver`
 
 ```python
@@ -70,6 +136,10 @@ The strong field is of order $-1$, the weak fields of order $0$, and $\chi$ of o
 | `hamiltonian` | The Hamiltonian as a `WMWrapper` (see `WMWrapper.bch`): $\chi(d^\dagger A + d A^\dagger) + \tfrac{\Delta k}{2}\sum(1 + \hat N_1 + \hat N_2)$ for TWM ($d$ the driving field, $A = \sum a_1 a_2$ or $\sum a_0 a_1^\dagger$); for FWM $\chi\left[\tfrac12 \hat N_0(\hat N_0 + 1) + 2\hat N_0\sum(1 + \hat N_1 + \hat N_2) + a_0^{\dagger 2} A + a_0^2 A^\dagger\right] - \tfrac{\Delta k}{2}\sum(1 + \hat N_1 + \hat N_2)$. |
 | `processor` | The underlying `WMProcessor`; `processor.init_ops` holds the input operators at $t = 0$. |
 
+## Examples
+
+Solutions of a solver:
+
 ```python
 >>> from cas_qwm import TWMSolver, FWMSolver
 >>> s = TWMSolver(dc=True)
@@ -83,48 +153,9 @@ a_0*(1 + Σ(1 + N_(a_1) + N_(a_2))*N_(a_0)**(-1)/4 - Σ(1 + N_(a_1) + N_(a_2))*N
 exp(-_t*I*χ*N_(a_0))*(-2*I*χ*BP(a_0; 2)*(Δk*(-Δk + 4*χ*N_(a_0)))**(-1/2)*sinh(_t*sqrt(Δk*(-Δk + 4*χ*N_(a_0)))/2)*Dagger(a_2) + (I*(Δk - 2*χ*N_(a_0))*(Δk*(-Δk + 4*χ*N_(a_0)))**(-1/2)*sinh(_t*sqrt(Δk*(-Δk + 4*χ*N_(a_0)))/2) + cosh(_t*sqrt(Δk*(-Δk + 4*χ*N_(a_0)))/2))*a_1)
 ```
 
-Module-level instances: `twm_processors` (`(WMProcessor(False), WMProcessor(True))`, indexed by `dc`) and `fwm_processor` (`WMProcessor(True, nlc_order=2)`).
-
-## `WMWrapper`
+Photon numbers with the weak fields in vacuum and a coherent pump:
 
 ```python
-WMWrapper(processor, dict_repr=None, b_left=None, order=S.Infinity, truncate=True)
-WMWrapper.from_val(val, processor)
-```
-
-Container of multimode wave-mixing expressions: the solver outputs are `WMWrapper`s, and further expressions are built from them and from the input operators `processor.init_ops` with the operations below.
-
-Each wrapper records the order up to which it is accurate (`order`; $+\infty$ for an exact expression). A product of factors with leading orders $l_1, l_2$ and accuracy orders $o_1, o_2$ is accurate to $l_1 + l_2 + \min(o_1 - l_1,\, o_2 - l_2)$, a sum to the lowest order of its terms; terms beyond that order are dropped automatically.
-
-| Member | Description |
-|---|---|
-| `@` | **Multimode product**: paired weak-field operators are summed over all modes, e.g. `dag(a_1) @ a_1` → $\sum_\text{modes}\hat N_1$. |
-| `*` | **Single-mode product**: paired weak-field operators belong to the same mode, e.g. $a_1^\dagger a_1 \to \hat N_1$. |
-| `+`, `-`, `/` by scalars, `**` | Usual algebra. |
-| `adjoint()` | Hermitian adjoint. |
-| `expr` | Conversion to a SymPy expression. |
-| `order`, `lo` | Accuracy order ($+\infty$ if exact) and leading order ($+\infty$ if zero). |
-| `with_order(order, truncate=True)` | Copy with another accuracy order, truncated there when the order is lowered. |
-| `expand(order, with_order=False)` | Truncate / expand to a perturbative order; with `with_order=True`, yields `(term, order)` pairs. |
-| `eval_vacuum(vac_modes)` | (Partial) expectation value with the given weak modes (`'a_1'`, `'a_2'`, …) in vacuum. |
-| `eval_coherent(order=0)` | Expectation value with the driving field in a coherent state $\lvert \alpha\rangle$ (`alpha_0` or `alpha_2`), up to `order` but not beyond the accuracy order of the wrapper: the coherent average adds corrections of higher orders, which an inexact wrapper does not determine (e.g. $\hat N_0$ from `get_sol(2)` is accurate to order $1$). |
-| `seeded_separate(mode=1, vac_c=True, observed=False)` | (Partial) expectation value with one separate weak mode in the coherent state $\lvert \beta_j\rangle$ (the global symbol `beta_j`, $j$ the mode index). `mode`: the seeded mode (down-conversion: `1` the signal, `0` a degenerate mode; state transfer: `1` the signal, `0` the pump; FWM: the signal). `vac_c`: its partner in vacuum, otherwise in its own coherent state. `observed=True`: the single-mode operators of the expression are the seeded mode. The rest of each multimode sum keeps $n_m$ modes. |
-| `assert_mode_number(n=1, degenerate=False, mismatch=None, partially=False, observed=True)` | Replaces the multimode sums by $n$ explicit mode pairs ($n_m = n$), e.g. $\sum a_1 a_2 \to \sum_{k=1}^n a_{1,k} a_{2,k}$; options and mode names [below the table](#explicit-modes-of-assert_mode_number). Take single-mode products (`*`) after the conversion. |
-| `eval_state(fock=None, seeds=None)` | Expectation value over the explicit modes of `assert_mode_number(n, partially=True)`: `fock` is a normalised `FockState` of some of them (any superposition or entangled state), `seeds` $=$ `{mode: β}` puts others in coherent states, and the rest are in vacuum. The other modes stay in the sums (e.g. for `eval_vacuum`). A degenerate mode can only be observed through products taken after the conversion. |
-| `diff(*symbols, gc=None)` | Derivative (w.r.t. time or gain). |
-| `apply(f, on_npf=False)` | Apply `f` to every number-operator coefficient. |
-| `h.bch(a, n)` | Term $\frac{(it)^n}{n!}[h,[h,\dots[h,a]]]$ of the series $e^{iht} a e^{-iht}$, `h` being a Hamiltonian such as `solver.hamiltonian`; the series is in powers of $t$ (truncate a term in orders with `expand(order)`). |
-| `h.bch_sum(a, n)` | Sum of the BCH terms up to $n$. |
-
-### Explicit modes of `assert_mode_number`
-
-- Names: for $n = 1$ the modes keep the names `a_1`, `a_2`; otherwise they are `a_1_k`, `a_2_k` ($k = 1, \dots, n$), and the single-mode operators of the expression become those of $k = 1$. $n = 0$ leaves no mode in the sums.
-- `degenerate=True` (down-conversion): one of the $n$ modes is a degenerate mode `a_1` (signal = idler), which is then the single-mode one; the others are `a_1_k`, `a_2_k` ($k = 1, \dots, n - 1$).
-- `mismatch` $= (\Delta k_1, \Delta k_2, \dots)$: a phase mismatch per non-degenerate pair (a degenerate mode keeps $\Delta k$). **With `TWMSolver(mismatch=True)`, it only applies to the solutions up to order $1$ and to expressions linear in their sums** (it raises an error otherwise).
-- `partially=True` keeps the sums over the other modes ($n_m$ of them) and names the explicit modes `a_1_k`, `a_2_k` ($k = 1, \dots, n$) for every $n$, a degenerate one `a_1_0`. The single-mode operators of the expression become the first explicit mode (the degenerate one if any); with `observed=False` they keep the names `a_1`, `a_2` as one of the $n_m$ remaining modes.
-
-```python
->>> s = TWMSolver(dc=True)
 >>> a0, a1, a2 = s.get_sol(0)
 >>> n1 = a1.adjoint() @ a1                     # total signal photon number at time t
 >>> n1.eval_vacuum(['a_1', 'a_2']).expr        # signal and idler in vacuum
@@ -138,7 +169,7 @@ n_m*N_(a_0)*sinh(_t*χ*sqrt(N_(a_0)))*N_(a_0)**(-1)*sinh(_t*χ*sqrt(N_(a_0)))
 
 The last result is the pump depletion $\langle \hat N_0(t)\rangle = |\alpha_0|^2 - n_m \sinh^2(\chi t |\alpha_0|)$.
 
-Two explicit pairs in an entangled state, with the other $n_m$ pairs in vacuum:
+Two explicit pairs in an entangled state, with the other $n_m$ pairs in vacuum (`seeded_separate` is the case $n = 1$ with coherent `seeds`):
 
 ```python
 >>> from sympy import sqrt
@@ -154,8 +185,6 @@ FockState(a_1_1, a_1_2, a_2_1, a_2_2):
 3*sinh(_t*χ*sqrt(N_(a_0)))**2/2 + cosh(_t*χ*sqrt(N_(a_0)))**2/2
 ```
 
-`seeded_separate` is the case $n = 1$ with coherent `seeds`.
-
 The same evolution as a series in $t$, from the solver's Hamiltonian:
 
 ```python
@@ -166,50 +195,14 @@ The same evolution as a series in $t$, from the solver's Hamiltonian:
 (-_t**2*χ**2*Σ(a_1*a_2)/2 - _t*I*χ*a_0)*Dagger(a_2) + (_t**2*χ**2/2 + _t**2*χ**2*N_(a_0)/2 + 1)*a_1
 ```
 
-## `WMProcessor`
+A function of a wrapper, on the solver's processor:
 
 ```python
-WMProcessor(dc=True, nlc_order=1)
-```
-
-Base processor shared by the solvers and wrappers of one process: it stores the mode structure, the perturbative expander (`pe`), and the low-level dict algebra. The strong driving field is of order $-1$ and the weak fields of order $0$; `nlc_order` is the order of $\chi$ ($1$ for three-wave mixing, $2$ for four-wave mixing).
-
-| Member | Description |
-|---|---|
-| `init_ops` | Input-operator wrappers at $t = 0$: `'a_0'`, `'a_1'`, `'a_2'` (and aliases `'a_p'`, `'a_s'`, `'a_i'`), the multimode canonical operator `'A'` and the multimode number operator `'N_t'`. |
-| `pe` | The processor's `PE`; orders set by `pe.update` persist. Inside a `pe_scope`, a copy of it for that scope. |
-| `func_order` | Truncation order of functions / non-integer powers of inexact `WMWrapper` expressions (default `1`; per `pe_scope` inside one). |
-| `expand_func_d(func, order, *ds, with_order=False)` | Perturbative expansion of `func(*ds)` with `WMWrapper` arguments (without arguments, of the constant `func()` by `PE.expand_expr`), accurate to $\min(\text{order},\ l_f + \min_j(o_j - l_j))$ with $l_f$ the leading order of `func` and $o_j, l_j$ the accuracy and leading orders of the inexact arguments. |
-| `expand_subs(expr, subs, order)` | Perturbative expansion, up to `order`, of a commutative expression (e.g. a function of number operators) with the objects that are keys of `subs` (number operators, multimode number operators, symbols) replaced by `WMWrapper`-convertible values; returns a `WMWrapper`. A value whose leading part is a scalar / number-operator expression may enter any function (expanded by `expand_func_d`); the other values must enter polynomially. |
-| `p2s(expr, xs=(t_,), simp=None)` | Product-to-sum transformation of hyperbolic (dc) or trigonometric (fc) functions of time, grouping terms by time dependence. |
-| `d_add(*ws)` | Sum of several wrappers, accurate to the lowest order of its terms (vanishing terms included). |
-| `d_mul(d0, d1, d2, mid=None, sc=False, order=S.Infinity)` | Accumulates the products of two `{tuple: PF}` dicts (with an optional middle operator `mid`) into `d0`; with a finite `order`, pairs whose leading orders already exceed it are skipped and every product is truncated there. |
-| `bd_swap`, `bp_swap`, `bt_swap`, `tp_swap`, `tcp_swap` | Commutation of single-mode operators, `PF` objects and multimode exponent tuples. |
-
-`pe_scope(state=None)` is a context manager: inside it, every `WMProcessor` uses its own copy of `pe` (made on first use, without caches) and its own `func_order`, so that orders set inside do not outlive the block. The yielded `dict` can be passed back as `state` to resume the scope. The web backend runs each request in a new scope.
-
-```python
->>> with pe_scope():
-...     p.pe.update({g: 1})        # only inside the block
->>> g in p.pe.assumptions
-False
-```
-
-```python
->>> from sympy import sqrt
 >>> from cas_qwm import WMWrapper, BosonNum
 >>> p = s.processor
 >>> w = WMWrapper.from_val(BosonNum('a_0'), p)
 >>> p.expand_func_d(sqrt, 1, w + 1).expr       # sqrt(N_0 + 1) up to order 1
 N_(a_0)**(-1/2)/2 + sqrt(N_(a_0))
-```
-
-The module-level function `vac_pf(p, vac_mode)` evaluates the vacuum projection of a `PF` for one or several modes:
-
-```python
->>> from cas_qwm import vac_pf, pf, BosonNum
->>> vac_pf(pf((BosonNum('a_1') + 1)**2, as_dict=None), 'a_1').expr()
-1
 ```
 
 ## Cascaded stages — `cascade`
@@ -231,7 +224,6 @@ Evolves the `WMWrapper` `w` of a stage through a preceding stage: every input-op
 
 ```python
 >>> from sympy import Symbol
->>> s = TWMSolver(dc=True)
 >>> a1 = s.get_sol(0)[1]
 >>> cascade(a1, s, 0, t=Symbol('t_2', positive=True)).expr      # a stage of t_2, then of t: a_1(t + t_2)
 (cosh(_t*χ*sqrt(N_(a_0)))*cosh(t_2*χ*sqrt(N_(a_0))) + sqrt(N_(a_0))*sinh(_t*χ*sqrt(N_(a_0)))*sinh(t_2*χ*sqrt(N_(a_0)))*N_(a_0)**(-1/2))*a_1 + a_0*(-I*cosh(_t*χ*sqrt(N_(a_0)))*N_(a_0)**(-1/2)*sinh(t_2*χ*sqrt(N_(a_0))) - I*N_(a_0)**(-1/2)*sinh(_t*χ*sqrt(N_(a_0)))*cosh(t_2*χ*sqrt(N_(a_0))))*Dagger(a_2)

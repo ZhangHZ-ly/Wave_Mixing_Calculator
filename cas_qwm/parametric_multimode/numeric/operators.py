@@ -72,7 +72,8 @@ a_0, a_0_dag, N_0 = _op('a0'), _op('a0d'), _op('N0')
 
 
 def K_plus(c):
-    """Pair creation of chain c (Σ a_1† a_2†, or a_1†² / 2 for a degenerate mode)."""
+    """Pair creation of chain c (Σ a_1† a_2†, or a_1†² / 2 for a degenerate mode; state transfer:
+    the conversion Σ a_1† a_0)."""
     return _op('K+', c)
 
 
@@ -82,17 +83,17 @@ def K_minus(c):
 
 
 def K_0(c):
-    """K_0 = Σ(1 + N_1 + N_2) / 2 of chain c."""
+    """K_0 = Σ(1 + N_1 + N_2) / 2 of chain c (state transfer: Σ(N_1 - N_0) / 2)."""
     return _op('K0', c)
 
 
 def N_1(c):
-    """Signal photon number of chain c (the photon number of a degenerate mode)."""
+    """Signal photon number of chain c (the photon number of a degenerate mode; state transfer: N_0)."""
     return _op('N1', c)
 
 
 def N_2(c):
-    """Idler photon number of chain c."""
+    """Idler photon number of chain c (state transfer: N_1)."""
     return _op('N2', c)
 
 

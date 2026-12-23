@@ -8,8 +8,7 @@ from .sym_sol_wrapped import __all__ as _ssw_all
 
 __all__ = _wv_all + _dp_all + _ssw_all
 
-_NUMERIC = ['Chain', 'collective', 'pair', 'degenerate', 'Evolution', 'Layout', 'observable', 'initial_state',
-            'to_fock']
+_NUMERIC = ['Evolution', 'Layout', 'observable', 'to_fock']
 __all__ += _NUMERIC
 _LAZY = ('numeric', 'high_depletion')
 

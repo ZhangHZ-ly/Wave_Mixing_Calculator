@@ -87,7 +87,7 @@ class TWMDualSolver:
 
     The solution of mode `target` (0/'p', 1/'s', 2/'i') is a PF whose coefficients are
     EllipticTails of `alg`; the leading term (order -1) is the classical Jacobi elliptic solution,
-    and order k contains the corrections of relative order k + 1 (the notes' "first order" is
+    and order k contains the corrections of relative order k + 1 (the first-order solution is
     order 0). Orders are counted by `pe`: strong modes -1, weak mode 0, λ = L_Y^(-1/2) 1.
     """
 

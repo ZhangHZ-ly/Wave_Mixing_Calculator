@@ -167,6 +167,45 @@ class FockState:
     def adjoint(self):
         return self._new(self, {k: v.conjugate() for k, v in self.state_dict.items()}, not self.ket)
 
+    def tensor(self, *others) -> FockState:
+        """
+        Tensor product with states of other modes (kets with kets, bras with bras; a mode in two
+        factors is refused). The fermions of a later factor are created after those of the
+        earlier ones.
+        """
+        res = self
+        for other in others:
+            res = res._tensor(other)
+        return res
+
+    def _tensor(self, other):
+        if self.ket != other.ket:
+            raise ValueError('A ket and a bra have no tensor product')
+        shared = set(self.modes) & set(other.modes)
+        if shared:
+            raise ValueError(f"Modes in more than one factor: {', '.join(sorted(map(str, shared)))}")
+        bs = tuple(sorted(self.boson_modes + other.boson_modes, key=Symbol.sort_key))
+        fs = tuple(sorted(self.fermion_modes + other.fermion_modes, key=Symbol.sort_key))
+        pos = {m: i for i, m in enumerate(bs + fs)}
+        p1, p2 = [pos[m] for m in self.modes], [pos[m] for m in other.modes]
+        nb1, nb2 = len(self.boson_modes), len(other.boson_modes)
+        later = [(i, j) for i, a in enumerate(self.fermion_modes) for j, b in enumerate(other.fermion_modes)
+                 if Symbol.sort_key(b) < Symbol.sort_key(a)]
+        sd = {}
+        for k1, v1 in self.state_dict.items():
+            for k2, v2 in other.state_dict.items():
+                key = [S.Zero] * len(pos)
+                for i, n in zip(p1, k1):
+                    key[i] = n
+                for i, n in zip(p2, k2):
+                    key[i] = n
+                key = tuple(key)
+                swaps = sum((k1[nb1 + i] * k2[nb2 + j] for i, j in later), S.Zero)
+                sd[key] = sd.get(key, S.Zero) + S.NegativeOne ** swaps * v1 * v2
+        obj = object.__new__(FockState)
+        obj.ket, obj.boson_modes, obj.fermion_modes, obj.state_dict = self.ket, bs, fs, sd
+        return obj
+
     def _apply_term(self, bs, t, fs, k):
         occ = dict(zip(self.modes, k))
         coef = S.One

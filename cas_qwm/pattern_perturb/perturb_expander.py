@@ -385,6 +385,40 @@ def perturb_rec( _comm=None, _is_comm=None, _is_num=None,
         return wrapper
     return decorator
 
+class GenCache:
+    """
+    Bounded cache in two generations: a full young generation (cap entries) replaces the old one,
+    and hits in the old one move back, so only entries unused for a generation are dropped.
+    With rotate=False a full cache is cleared instead; cap=None leaves it unbounded.
+    """
+    __slots__ = ('cap', 'rotate', 'young', 'old')
+
+    def __init__(self, cap=1 << 14, rotate=True):
+        self.cap, self.rotate = cap, rotate
+        self.young, self.old = {}, {}
+
+    def get(self, key):
+        v = self.young.get(key)
+        if v is None and (v := self.old.get(key)) is not None:
+            self.put(key, v)
+        return v
+
+    def put(self, key, value):
+        if self.cap is not None and len(self.young) >= self.cap:
+            self.young, self.old = {}, (self.young if self.rotate else {})
+        self.young[key] = value
+
+    def clear(self):
+        self.young, self.old = {}, {}
+
+    def copy(self):
+        new = GenCache(self.cap, self.rotate)
+        new.young, new.old = self.young.copy(), self.old.copy()
+        return new
+
+    def __len__(self):
+        return len(self.young.keys() | self.old.keys())
+
 class PE:
     """
     Includes methods that can expand an expression
@@ -408,9 +442,9 @@ class PE:
     exclude = frozenset({Add, Mul, Pow, conjugate, Abs,
                         Integral, Sum, Derivative, Subs,
                         Commutator, AntiCommutator, UidCommutator})
-    __slots__ = ('assumptions', 'rc', 'rs', 'rp', 'algebras', '_lo_cache', '_subs_cache', '_ex_cache')
+    __slots__ = ('assumptions', 'rc', 'rs', 'rp', 'algebras', '_lo_cache', '_local', '_ex_cache')
 
-    def __init__(self, assumptions=None):
+    def __init__(self, assumptions=None, cache_cap=1 << 14, cache_rotate=True):
         # plain dict (faster than a sympy Dict) with sympified keys and values
         self.assumptions = {} if assumptions is None else {
             sympify(k): sympify(v) for k, v in dict(assumptions).items()
@@ -420,9 +454,43 @@ class PE:
         self.rs = {Symbol}
         self.rp = {BosonPat: ('name', lambda p: Add(*p.exps))}
         self.algebras = set()
-        self._lo_cache = dict()
-        self._subs_cache = dict()
-        self._ex_cache = dict()
+        self._lo_cache = GenCache(cache_cap, cache_rotate)
+        self._local = threading.local()
+        self._ex_cache = GenCache(cache_cap, cache_rotate)
+
+    @property
+    def cache_cap(self):
+        """Entries per generation of each cache (leading orders, expansions); None: unbounded."""
+        return self._lo_cache.cap
+
+    @cache_cap.setter
+    def cache_cap(self, cap):
+        self._lo_cache.cap = self._ex_cache.cap = cap
+
+    @property
+    def cache_rotate(self):
+        """Whether a full cache keeps its recently used entries (True) or is cleared (False)."""
+        return self._lo_cache.rotate
+
+    @cache_rotate.setter
+    def cache_rotate(self, rotate):
+        self._lo_cache.rotate = self._ex_cache.rotate = rotate
+
+    def clear_cache(self):
+        """Drops the cached leading orders and expansions."""
+        self._lo_cache.clear()
+        self._ex_cache.clear()
+
+    @property
+    def _subs_cache(self) -> dict:
+        d = getattr(self._local, 'subs', None)
+        if d is None:
+            d = self._local.subs = {}
+        return d
+
+    @_subs_cache.setter
+    def _subs_cache(self, d):
+        self._local.subs = d
 
     def register(self, t:type, category='s', cancel=False, id='name', fh=lambda _: 1):
         """
@@ -463,21 +531,21 @@ class PE:
         """
         if cancel:
             self.algebras.discard(alg)
-            self._lo_cache.clear()
-            self._ex_cache.clear()
+            self.clear_cache()
         else:
             self.algebras.add(alg)
     
-    def update(self, orders: dict | None = None, clear: bool = False):
+    def update(self, orders: dict | None = None, clear: bool = False, keep_cache: bool = False):
         """
         Update assumptions with custom symbol/mode orders (an order of 0 removes the entry).
         If clear is True, all previous assumptions are dropped first, so that only `orders`
-        remain; registered types are kept.
+        remain; registered types are kept. A change clears the caches; with keep_cache, entries
+        of objects not listed before do not (for objects not expanded yet). The assumptions dict
+        is replaced, not changed, so that expansions running meanwhile are not disturbed.
         """
-        assumptions = self.assumptions
-        clr = clear and bool(assumptions)
-        if clear:
-            assumptions.clear()
+        old = self.assumptions
+        assumptions = {} if clear else dict(old)
+        clr = clear and bool(old)
         if orders:
             for k, v in orders.items():
                 if v is not None:
@@ -486,30 +554,28 @@ class PE:
                         # pattern key: its mode gets the order per unit total exponent
                         id, fh = self.rp[next(t for t in self.rp if isinstance(k, t))]
                         k, v = getattr(k, id), v / fh(k)
-                    if assumptions.get(k, 0) != v:
+                    if assumptions.get(k, 0) != v and (not keep_cache or k in old):
                         clr = True
                     if v == 0:
                         assumptions.pop(k, None)
                     else:
                         assumptions[k] = v
+        self.assumptions = assumptions
         if clr:
-            self._lo_cache.clear()
-            self._subs_cache.clear()
-            self._ex_cache.clear()
+            self.clear_cache()
     
     def copy(self, cache=False):
         """
         Returns a copy of the current instance.
         If cache == True, also copies the caches of leading orders and expansions.
         """
-        new = PE(self.assumptions)
+        new = PE(self.assumptions, self.cache_cap, self.cache_rotate)
         new.rc = self.rc.copy()
         new.rs = self.rs.copy()
         new.rp = self.rp.copy()
         new.algebras = self.algebras.copy()
         if cache:
             new._lo_cache = self._lo_cache.copy()
-            new._subs_cache = self._subs_cache.copy()
             new._ex_cache = self._ex_cache.copy()
         return new
 
@@ -546,8 +612,8 @@ class PE:
             if (o := self.assumptions.get(sympify(eid), S.Zero)) != 0:
                 return expr, fh(expr) * o
             return expr, S.Zero
-        if expr in self._lo_cache:
-            return self._lo_cache[expr]
+        if (r := self._lo_cache.get(expr)) is not None:
+            return r
         if isinstance(expr, Function):
             # Our framework only generates Zero-order inputs for functions
             # The output may be zero but is always considered as zeroth order
@@ -636,7 +702,7 @@ class PE:
 
         if m is S.Infinity:
             return S.Zero, S.Infinity
-        self._lo_cache[expr] = (t, m)
+        self._lo_cache.put(expr, (t, m))
         return t, m
 
     def expand_expr(self, expr, n, **kwargs):
@@ -647,7 +713,8 @@ class PE:
         if kwargs or self._subs_cache:
             return self._expand_expr(expr, n, **kwargs)
         if (terms := self._ex_cache.get((expr, n))) is None:
-            terms = self._ex_cache[(expr, n)] = tuple(self._expand_expr(expr, n))
+            terms = tuple(self._expand_expr(expr, n))
+            self._ex_cache.put((expr, n), terms)
         return iter(terms)
 
     def _expand_expr(self, expr, n, **kwargs):

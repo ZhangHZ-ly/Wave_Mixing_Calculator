@@ -4,7 +4,7 @@ Models beyond multimode wave mixing with one strong drive, not used by the web c
 
 ## Two strong inputs — `cas_qwm.twm_dual_stimulated`
 
-Single-mode three-wave mixing $H = \hbar\chi(a_1 a_2 a_0^\dagger + a_1^\dagger a_2^\dagger a_0)$ in which **two inputs are strong** and one is weak: sum-frequency generation from a strong signal and idler (weak pump, `weak='p'`), or difference-frequency generation from a strong pump and one strong lower-frequency field (`weak='s'` or `weak='i'`). The leading order is the classical Jacobi elliptic solution; the solver computes the quantum corrections recursively, to any order. The derivation, the check of the first-order formulas of the original notes and the corrections to them are in [docs/dual_stimulated_twm.md](../docs/dual_stimulated_twm.md).
+Single-mode three-wave mixing $H = \hbar\chi(a_1 a_2 a_0^\dagger + a_1^\dagger a_2^\dagger a_0)$ in which **two inputs are strong** and one is weak: sum-frequency generation from a strong signal and idler (weak pump, `weak='p'`), or difference-frequency generation from a strong pump and one strong lower-frequency field (`weak='s'` or `weak='i'`). The leading order is the classical Jacobi elliptic solution; the solver computes the quantum corrections recursively, to any order. The derivation is in [dual_stimulated_twm.md](dual_stimulated_twm.md).
 
 ### Method
 
@@ -185,7 +185,7 @@ With wave-mixing modes the spin models become wave-mixing problems:
 
 | Spin model | Wave-mixing problem |
 |---|---|
-| Tavis–Cummings $g(aJ_+ + a^\dagger J_-)$, `Schwinger(a_p, a_i)`, cavity `a_s` | TWM $g(a_0^\dagger a_1a_2 + \mathrm{h.c.})$; the inverted state $\lvert j, j\rangle$ is the Fock pump $\lvert 2j\rangle$ (`numeric.pair(0, 0)` with `N=2j`); cavity detuning = phase mismatch |
+| Tavis–Cummings $g(aJ_+ + a^\dagger J_-)$, `Schwinger(a_p, a_i)`, cavity `a_s` | TWM $g(a_0^\dagger a_1a_2 + \mathrm{h.c.})$; the inverted state $\lvert j, j\rangle$ is the Fock pump $\lvert 2j\rangle$ (`numeric.Layout(processor, (None, 0))` with `N=2j`); cavity detuning = phase mismatch |
 | One-axis twisting $\chi J_z^2$ | Kerr (SPM / XPM) terms of $b, c$ |
 | Two-axis countertwisting / LMG $\chi(J_+^2 + J_-^2)$ | Degenerate FWM $\chi(b^{\dagger2}c^2 + \mathrm{h.c.})$ |
 | Collective decay $\Gamma\mathcal D[J_-]$ | Jump $c^\dagger b$ in `AdjointLindblad` |
@@ -200,57 +200,91 @@ With wave-mixing modes the spin models become wave-mixing problems:
 
 ## High pump depletion — `cas_qwm.parametric_multimode.high_depletion`
 
-Experimental, not developed further: down-conversion with $\Delta k = 0$ of a drive with a given initial photon number $N_0$ (Fock or coherent) and no drive loss.
+Experimental: down-conversion with $\Delta k = 0$ of a drive with a given initial photon number $N_0$ (Fock or coherent), vacuum weak fields, no drive loss.
 
-- The symbolic part is lossless; the numerical layer functions also take an equal loss rate $\gamma$ of all weak modes.
-- This lossy model does not match a usual optical parametric oscillator (continuously pumped in a cavity, with losses of all modes, observed in its steady state), the application it was meant for. So loss is covered up to layer $1$ and only for $n_m = 1$, and the all-order resummation of operators (rather than of $\langle N_1\rangle$) only to layer $0$.
+- Moments are computed per drive sector $N$ as exact series in $1/N$ (an algebra of chain operators), resummed into harmonic layers, and averaged over the Poisson photon number for a coherent drive.
+- Observables: `'n1'` is $\langle\sum_j N_{1j}\rangle$ (per mode in the user functions); `'a0'` is the sector amplitude $f_N = \langle N\rvert e^{iHt}a_0e^{-iHt}\lvert N+1\rangle/\sqrt{N+1}$, whose Poisson average is $\langle a_0\rangle/\alpha$.
+- Loss: an equal loss rate $\gamma$ of all weak modes, for `'n1'` up to layer $1$ and only for $n_m = 1$. This model is not a usual optical parametric oscillator (continuously pumped in a cavity, all modes lossy, steady state).
 
-Every term of a solution has the form $c\, g^j e^{k g}$ ($g = \chi t \sqrt{N_0}$) at a perturbative order $o$; it belongs to the *harmonic layer* $L = (o + 1 - k)/2$. Layer $0$ holds the terms $e^{2m g} N_0^{-m}$ of $a_0$ and $e^{(2m+1) g} N_0^{-m}$ of $a_1, a_2$, which are all of the same size when $e^{2g} \sim N_0$; layer $L$ is smaller by $N_0^{-L}$ (up to powers of $g$).
+Use `signal_number` and `drive_amplitude` around the **first depletion**. The finite layer expansion can exceed the photon budget near a return. For later peaks use `spectral_number` (signal, no loss) or `chain_moment` (signal or drive amplitude, no loss).
+
+### First depletion and exact references
+
+Every term of a sector series has the form $c\, g^p e^{2Kg} N^{-j}$ ($g = \chi t \sqrt{N}$) and belongs to the *harmonic layer* $L = j + d - K$ ($d = 1$ for `'n1'`, $0$ for `'a0'`). With $\theta = e^{2g}/(16N)$ all terms of one layer are of the same size, and layer $L$ is smaller than layer $0$ by $N^{-L}$ (up to powers of $g$).
 
 | Name | Description |
 |---|---|
-| `harmonic_layers(w, order=None)` | Splits a `WMWrapper` solution of `TWMSolver(dc=True)` into `{L: {(k, j): WMWrapper}}`, the coefficients of $g^j e^{k g}$ in layer $L$, up to `order` (default: `w.order`). |
-| `harmonic_terms(expr, gc)` | `{(k, j): coefficient}` of one expression in $t$, with $g$ = `gc` $\cdot\, t$. |
-| `TWMLeadingLayer()` | Layer $0$ to all orders. `.coeffs(m)`: the coefficients $(a_0, a_1, a_2)$ of $e^{2mg}$, $e^{(2m+1)g}$, $e^{(2m+1)g}$; `.sol(mode, m_max)`: their sum up to `m_max` as a function of $t$; `.C_hat`: $\hat C$ below; `.n_series(k_max)`: the coefficients $n_k$ of $\langle N_1\rangle = \sum_k n_k\, e^{(2k+2)g} N_0^{-k}$ for one weak mode (vacuum weak fields, coherent drive). |
-| `signal_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24)` | $\langle N_1\rangle$ per mode (float) for vacuum weak fields and $n_m$ mode pairs, summed over the layers $0, \dots,$ `layers` (default $2$ without loss, up to $4$; $1$ with loss, layers $\geq 1$ only for $n_m = 1$); `loss` $= \varepsilon = \gamma/(\chi\sqrt{N_0})$. `drive='fock'`: the drive $\lvert n_0\rangle$; `drive='coherent'`: $\lvert\alpha\rvert^2 = n_0$, averaged over the Poisson drive photon number by a Gauss–Charlier quadrature with `nodes` nodes. |
+| `exact_series(J, n_m=1, loss=0, observable='n1')` | The exact coefficients $[f_0, \dots, f_J]$ of a sector moment $\sum_j N^{-j} f_j(g)$, each `{(e, p): c}` for the terms $c\, g^p e^{e g}$; `loss` $= \varepsilon$ rational (`'n1'`, $n_m = 1$). Cached with the layer coefficients: without loss about $1.4$ s for $J = 8$ and $8$ s for $J = 12$; with loss seconds up to $J = 6$, about $1.5$ min for $J = 8$. |
+| `layer_coefficients(loss=0, n_m=1, layers=2, observable='n1')` | The coefficients of layers $1, \dots,$ `layers` (up to $4$; $1$ with loss) as `{'poly': {(l, p, m): κ}, 'explicit': {(l, K, p): c}}` (below). Computed from `exact_series` on first use (layers $1$–$2$ under $1$ s, layer $3$ about $6$ s, layer $4$ about $20$ s; with loss about $10$ s for layer $1$) and cached; with loss interpolated in $\varepsilon$ from the grid $\varepsilon = k/40$. |
+| `layer_cumulants(layers=2, observable='n1')` | $[c_1, \dots, c_{\rm layers}]$, sympy polynomials in `n`, `g`, `n_m` (no loss): $\ln\big(1 + \sum_l N^{-l}P_l\big) = \sum_l N^{-l}c_l$ at the harmonic $\theta^n$, $P_l$ the `'poly'` part of layer $l$ with $\theta^m G^{(m)} \to n(n-1)\cdots(n-m+1)$. $c_l$ has total degree $\le l + 1$ in $(n, n_m)$; it is interpolated from $n_m = 1, \dots, l + 2$ and checked on $n_m = l + 3$. |
+| `set_layer_cache(path=None, workers=None)` | Directory of the cached coefficients and series (default `cache/high_depletion/` in the project root, or `cas_qwm/high_depletion/` in the user cache directory (`%LOCALAPPDATA%`, `~/.cache`) for a copy in site-packages; `False`: memory only) and the number of processes computing them. |
+| `signal_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24)` | $\langle N_1\rangle$ per mode (float), layers $0, \dots,$ `layers` (default $2$ without loss, up to $4$; $1$ with loss); `loss` $= \varepsilon = \gamma/(\chi\sqrt{N_0})$. `drive='fock'`: the drive $\lvert n_0\rangle$; `'coherent'`: $\lvert\alpha\rvert^2 = n_0$, averaged over the drive photon number by a Gauss–Charlier quadrature with `nodes` nodes, each sector with the clock $g\sqrt{N/n_0}$. |
 | `drive_number(g, n0, n_m=1, drive='fock', loss=0, layers=None, nodes=24)` | $\langle N_0\rangle = N_0 - n_m\big(\langle N_1\rangle + \varepsilon\int_0^g \langle N_1\rangle\, dg'\big)$ (exact balance) with $\langle N_1\rangle$ from `signal_number`. |
+| `drive_amplitude(g, n0, n_m=1, layers=None, nodes=24)` | $\langle a_0\rangle/\alpha$ for the coherent drive $\lvert\alpha\rvert^2 = n_0$ (no loss), layers $0, \dots,$ `layers` (default $2$, up to $4$) of $f_N$ averaged as in `signal_number`. Layer $0$ is $F(\theta) = \langle(1-\theta X)/(1+\theta X)\rangle$, $X\sim\Gamma(n_m, 1)$. |
 | `difference_nrf(g, n0, n_m=1, loss=0, efficiency=1, layers=None)` | Noise reduction factor $\mathrm{Var}(N_{1j} - N_{2j}) / \langle N_{1j} + N_{2j}\rangle$ of one pair: the exact relation $\tfrac{d}{dg}\mathrm{Var} = \varepsilon\,(\langle N_{1j} + N_{2j}\rangle - 2\,\mathrm{Var})$ evaluated with `signal_number`; `efficiency`: detection efficiency $\eta$. |
-| `layer_coefficients(loss=0, n_m=1, layers=2)` | The coefficients of layers $1, \dots,$ `layers` (below) as `{'poly': {(l, p, m): κ}, 'explicit': {(l, K, p): c}}`. They are computed from the exact $1/N_0$ expansion on first use (without loss under $1$ s for layers $1$–$2$, about $6$ s for layer $3$ and $20$ s for layer $4$; with loss about $10$ s for layer $1$) and cached; with loss they are interpolated in $\varepsilon$ from the grid $\varepsilon = k/40$. |
-| `set_layer_cache(path=None, workers=None)` | Directory of the cached coefficients (default `cache/high_depletion/` in the project root; `False`: memory only) and the number of processes computing them. |
-| `signal_series(J, n_m=1, loss=0)` | The exact coefficients $[f_0, \dots, f_J]$ of $\langle\sum_j N_{1j}\rangle = \sum_j N_0^{-j} f_j(g)$ (Fock drive, vacuum weak fields), each `{(e, p): c}` for the terms $c\, g^p e^{e g}$; `loss` $= \varepsilon$ rational (with loss, $n_m = 1$). Computed on first use and cached with the layer coefficients: without loss about $1.4$ s for $J = 8$ and $8$ s for $J = 12$; with loss seconds up to $J = 6$, about $1.5$ min for $J = 8$, roughly $\times 7$ per two further orders. |
-| `borel_pade(coeffs, x, L=None, M=None, gevrey=1, dps=30)` | Borel–Padé sum of $\sum_n$ `coeffs[n]` $x^n$ ($x > 0$): the Padé approximant $[L/M]$ (default $L + M$ = `len(coeffs)` $- 1$, $M = L$ or $L + 1$) of $B(s) = \sum_n$ `coeffs[n]` $s^n/(n!)^{s_G}$, $s_G$ = `gevrey`, integrated against the density of a product of $s_G$ unit exponentials ($e^{-u}$ for $s_G = 1$); poles on the positive axis as principal values. Returns an mpmath number at `dps` digits. |
-| `signal_number_bp(g, n0, n_m=1, drive='fock', loss=0, order=10, L=None, M=None, nodes=24, dps=None)` | $\langle N_1\rangle$ per mode as `signal_number`, from `borel_pade` of `signal_series(order, n_m, loss)` in $1/N_0$ at fixed $g$ instead of the layers (`dps` default $30 + 6\,$`order`). Against the exact evolution ($N_0 = 400$, one pair, order $16$): error $\le 10^{-6}$ photons up to $g \approx 1.2\cdot\tfrac12\ln(16N_0)$ (better than layers $0$–$2$ up to the depletion peak), $3\times10^{-4}$ at $1.4$, $10^{-2}$ at $1.6$, and $0.5$ at $2\cdot\tfrac12\ln(16N_0)$; not for the return. `drive='coherent'` only without loss. |
-| `passage_moments(m, K, n_m=1, correction=False)` | Exact moments $[E_m[X^k]]_{k=0..K}$ (`Fraction`s) of the seed $X = e^{2u}$ of passage $m$ ($m = 0$: first depletion, $X\sim\Gamma(n_m,1)$, $E_0[X^k] = (n_m)_k$; $m = 1$: first return, $E_1[X] = n_m(n_m^2-n_m+2)$; …). Alone, passage $m$ gives $n_m\langle N_1\rangle \simeq N_0\sum_k 4(-1)^{k-1}k\,E_m[X^k]\,e^{2ks_m}$, $s_m = g - \tfrac{2m+1}{2}\ln(16N_0)$ (asymptotic; growth $(k!)^{2m+1}$). `correction=True`: the coefficients $\delta_k$ of the first correction $E_m[X^k] + \delta_k/N$ for a drive of $N$ photons (to be used with $N_{\rm W}$ and the clock of `passage_number`). No loss. |
-| `passage_density(m, n_m=1)` | `(u, rho)`: the delay density $\rho_m(u) = |h_m(u)|^2$ of passage $m$ on a grid, with $\hat h_m(t) \propto 2^{-(2m+1)it/2}\,\Gamma(\tfrac{n_m-it}{2})^{m+1}/\Gamma(\tfrac{n_m+it}{2})^m$. No loss. |
-| `passage_number(g, n0, n_m=1, drive='fock', passages=3, nodes=24)` | $\langle N_1\rangle$ per weak mode through the first `passages` depletion / return passages (no loss, vacuum weak fields): $n_m\langle N_1\rangle = N_{\rm W}\sum_m\int\rho_m(u)\,\mathrm{sech}^2(s_m+u)\,du - n_m/2 + \tfrac{n_m}{4}e^{-2g_{\rm W}}$ with the first correction of each $\rho_m$ (the last term is the time mirror of the first passage), $g_{\rm W} = g\sqrt{N_{\rm W}/N}$, $s_m = g_{\rm W} - \tfrac{2m+1}{2}\ln(16N_{\rm W})$, $N_{\rm W} = N + \tfrac{n_m+1}{2}$ for a drive of $N$ photons. `g` scalar or array. Interference between passages is left out; against the exact evolution (Fock drive, per mode) the error is $\le 10^{-3}$ photons in the first passage and $\le 0.05$ photons through passage $m = 3$ for $n_m \ge 2$, but grows from $m = 1$ on for $n_m = 1$ ($0.14$, $1.6$, $20$ photons for $m = 1, 2, 3$); with `drive='coherent'` (Poisson average over the drive photon number, each sector with its own clock) adjacent passages do not interfere and the error stays $\le 0.003$ photons ($n_m = 1$, $N_0 = 400$). |
-| `spectral_number(g, n0, n_m=1, drive='fock', nodes=24)` | $\langle N_1\rangle$ per weak mode for all passages, interference included (no loss, vacuum weak fields), from the spectral form of the drive chain: $n_m\langle N_1\rangle = \sum_{k,l}Q_{kl}\cos[(E_k-E_l)g]$, $E = t\sqrt{N_{\rm W}/N_0}$, levels, to leading order, $\Theta(t_k) = t_k\ln(8N_{\rm W}) - 2\arg\Gamma(\tfrac{n_m+it_k}{2}) = \pi(2k + N\bmod 2)$, $Q_{kl} = (-1)^{k-l}N_{\rm W}\,S(t_k-t_l)\sqrt{W_kW_l/\Theta'_k\Theta'_l} - \delta_{kl}W_k\,n_m/2$, $S(x) = \pi x/\sinh(\pi x/2)$, $W = \tfrac{2\pi}{\Theta'}\,\tfrac{2^{n_m-2}}{\pi\Gamma(n_m)}|\Gamma(\tfrac{n_m+it}{2})|^2e^{(n_m-t^2)/4N}$; levels and weights include their corrections of order $1/N^2$. `g` scalar or array. Error $O(1/N)$ photons, not growing with $g$ (exact chain: $1\times10^{-4}$ photons at $N = 1600$, $5\times10^{-4}$ at $N = 401$); milliseconds. `drive='coherent'`: Poisson average (Gauss–Charlier, `nodes` nodes) over both drive parities ($5\times10^{-4}$ photons at $N_0 = 400$). |
 | `echo_dark_port(g, n0, n_m=1)` | Layer $0$ of the dark-port signal $\langle\sum_j N_{1j}\rangle/\delta^2$ of two stages sharing the drive with equal gains $g$ and signal phase $\pi+\delta$ between them ($\delta\ll1$, no loss). |
 | `echo_fisher(g, n0, n_m=1)` | Layer $0$ of the quantum Fisher information of $\delta$ in the same scheme, $4\,\mathrm{Var}\,\hat N_1(g)$. |
+| `chain_moment(g, n0, n_m=1, drive='fock', observable='n1')` | Exact reference (no loss): $\langle N_1\rangle$ per mode or, for `'a0'`, $f_N$ (`'fock'`; $\langle a_0\rangle = 0$ for a Fock drive) and $\langle a_0\rangle/\alpha$ (`'coherent'`), from the evolution on the drive-pair chain (Poisson sum of sectors for `'coherent'`). `g` scalar or array. |
+| `taylor_moment(g, n0, n_m=1, drive='fock', observable='n1', order=16)` | The same as `chain_moment` from the exact Taylor series in $\chi t$ truncated after order `order`: polynomials in $N$, for `'coherent'` averaged exactly over the Poisson drive. Converges for every `g`, but needs `order` $\gg g\, n_0$. |
 
-In closed form, with $E = e^g$, $(\,\cdot\,, c_1, c_2)$ = `coeffs(0)`, $\hat C = \sum c_1^\dagger c_1$ and $z = E^2 \hat C / (4 N_0)$, layer $0$ is
+Layer $0$ of the operators is $a_0 \to a_0(1 - z)/(1 + z)$, $a_{1,2} \to e^g c_{1,2}/(1 + z)$, $z = e^{2g}\hat C/(4N_0)$, with commuting seeds $c_j$ and $\hat X = 4\hat C = 4\sum_j c_j^\dagger c_j \sim \Gamma(n_m, 1)$ in the vacuum. So for vacuum weak fields $\langle N_1\rangle = 4 N_0\, \theta^{-n_m}\, U(n_m + 1, n_m, 1/\theta)$ ($U$: Tricomi's confluent hypergeometric function).
 
-$$a_0 \to a_0\, \frac{1 - z}{1 + z},\qquad a_1 \to \frac{E\, c_1}{1 + z},\qquad a_2 \to \frac{E\, c_2}{1 + z},$$
+With the loss rate $\gamma$ on every weak mode, layer $0$ keeps this form with $\lambda = 1 - \varepsilon/2$, $e^{g} \to e^{\lambda g}$, $\langle c_j^\dagger c_j\rangle = 1/(4\lambda)$ (amplified Langevin noise) and $a_0 \to a_0\,[\varepsilon/2 + \lambda(1 - z)/(1 + z)]$; then $\langle N_1\rangle = 4\lambda^2 N_0\, \theta^{-n_m} U(n_m + 1, n_m, 1/\theta)$ with $\theta = e^{2\lambda g}/(16\lambda^3 N_0)$.
 
-and for vacuum weak fields $\langle N_1 \rangle = \frac{E^2}{4}\, {}_2F_0\!\left(n_m + 1, 2;\, ;\, -\frac{E^2}{16 N_0}\right)$, a divergent series whose Borel sum is $4 N_0\, \theta^{-n_m}\, U(n_m + 1, n_m, 1/\theta)$, $\theta = E^2/(16 N_0)$ ($U$: Tricomi's confluent hypergeometric function).
+Layer $l \geq 1$ of a sector moment is
 
-With the loss rate $\gamma$ on every weak mode, layer $0$ keeps this form with $\lambda = 1 - \varepsilon/2$, $E \to e^{\lambda g}$, $c_j$ including the amplified Langevin noise ($\langle c_j^\dagger c_j\rangle = 1/(4\lambda)$), $z = E^2\hat C/(4\lambda^2 N_0)$ and $a_0 \to a_0\,[\varepsilon/2 + \lambda(1 - z)/(1 + z)]$; then $\langle N_1\rangle = 4\lambda^2 N_0\, \theta^{-n_m} U(n_m + 1, n_m, 1/\theta)$ with $\theta = e^{2\lambda g}/(16\lambda^3 N_0)$.
+$$N^{d-l}\Big[\sum_{p,m} \kappa_{lpm}\, g^p\, \theta^m G^{(m)}(\theta) + \sum_{K,p} c_{lKp}\, g^p\, (16\lambda^3\theta)^K\Big],\qquad m \leq 2l,$$
 
-For the Fock drive, layer $l \geq 1$ of $\langle\sum_j N_{1j}\rangle$ is
-
-$$N_0^{1-l}\Big[\sum_{p,m} \kappa_{lpm}\, g^p\, \theta^m G^{(m)}(\theta) + \sum_{K,p} c_{lKp}\, g^p\, (16\lambda^3\theta)^K\Big],\qquad m \leq 2l,$$
-
-with $G(\theta) = 4 n_m\lambda^2\theta^{-n_m}U(n_m + 1, n_m, 1/\theta)$ (layer $0$ over $N_0$; every $\theta^m G^{(m)}$ is a combination of $U$ functions) and finitely many explicit harmonics $K$. With loss, layer $1$ also contains $\tfrac12\,\mathbb{E}_X[S(\theta X, g)]$, $X \sim \mathrm{Exp}(1)$, where $S$ is the second-order truncated-Wigner shift of $N_1 + N_2$ along the classical lossy orbit (evaluated numerically). Without loss, layer $1$ is $G + (g - 1)\,\theta G' + \tfrac14\theta^2 G'' - \tfrac12$ for $n_m = 1$; the error after layer $L$ is of order $N_0^{-L}$ photons (times powers of $\ln N_0$).
+with $G$ layer $0$ over $N^d$ ($4 n_m\lambda^2\theta^{-n_m}U(n_m + 1, n_m, 1/\theta)$ for `'n1'`, $F$ for `'a0'`; every $\theta^m G^{(m)}$ is a combination of $U$ functions) and finitely many explicit harmonics $K$. With loss, layer $1$ of `'n1'` also contains $\tfrac12\,\mathbb{E}_X[S(\theta X, g)]$, $X \sim \mathrm{Exp}(1)$, where $S$ is the second-order truncated-Wigner shift of $N_1 + N_2$ along the classical lossy orbit (evaluated numerically). Without loss, layer $1$ of `'n1'` is $G + (g - 1)\,\theta G' + \tfrac14\theta^2 G'' - \tfrac12$ for $n_m = 1$; the error after layer $L$ is of order $N_0^{-L}$ photons (times powers of $\ln N_0$), and $N_0^{-L-1}$ for $\langle a_0\rangle/\alpha$.
 
 ```python
->>> from cas_qwm.parametric_multimode.high_depletion import TWMLeadingLayer, signal_number
->>> TWMLeadingLayer().n_series(2)
-[1/4, -n_m/32 - 1/32, 3*n_m**2/1024 + 9*n_m/1024 + 3/512]
+>>> from cas_qwm.parametric_multimode.high_depletion import signal_number, drive_amplitude, chain_moment
 >>> signal_number(3.0, 400, layers=0)          # exact evolution: 81.37...
 80.88...
 >>> signal_number(3.0, 400, drive='coherent')
 81.37...
+>>> drive_amplitude(3.0, 400, layers=3), chain_moment(3.0, 400, drive='coherent', observable='a0')
+(0.886854..., 0.886854...)
 >>> signal_number(4.0, 100, loss=0.5, layers=0)   # exact density matrix: 40.578
 39.69...
 >>> signal_number(4.0, 100, loss=0.5)
 40.589...
 ```
+
+### Returns and interference
+
+The signal has successive peaks near $(2m+1)L_0$, where $L_0=\ln(16N_0)/2$. The leading tail of harmonic $n$ from passage $m$ starts at layer $2mn$. A finite set of layers captures only a few terms of the return. Both methods below assume vacuum weak modes and no loss. They take a scalar or array of gains and return the signal number **per mode**.
+
+| Function | Use |
+|---|---|
+| `spectral_number(g, n0, n_m=1, drive='fock', nodes=24)` | Sum over discrete levels with interference. Use for overlapping peaks. Phase errors accumulate at long times. |
+| `passage_number(g, n0, n_m=1, drive='fock', passages=3, nodes=24)` | Add packets $m=0,\ldots,P-1$ with $P=$ `passages` and a mirror term, omitting cross terms. Increase `passages` to include later peaks. |
+| `passage_density(m, n_m=1)` | Return $(u,\rho_m)$, the grid and normalized leading delay density, $X=e^{2u}$. |
+| `passage_moments(m, K, n_m=1, correction=False)` | Exact seed moments for powers $0$ through $K$. With `correction=True` return the coefficients of $1/N$ alone. |
+
+For a coherent drive, both approximations average sector clocks by Gauss–Charlier quadrature. The spectral sum also averages the two parity branches equally. This approximation is intended for large occupations. For small pumps or to check late phases, compare with `chain_moment`.
+
+```python
+>>> import numpy as np
+>>> from cas_qwm.parametric_multimode import high_depletion as hd
+>>> g = np.array([1, 3, 5]) * np.log(16 * 400) / 2
+>>> hd.spectral_number(g, 400).round(4).tolist()
+[308.7543, 193.6105, 87.123]
+>>> hd.passage_number(g, 400).round(4).tolist()
+[308.7543, 193.5369, 87.3182]
+>>> bool(np.max(abs(hd.chain_moment(g, 400) - hd.spectral_number(g, 400))) < 1e-7)
+True
+```
+
+### Exact moments and spectral coefficients
+
+Here $H$ is the chain Hamiltonian divided by the sector gain scale and $\hat p$ counts **all** pairs. A moment polynomial is a dictionary mapping the power of $1/N$ to a `Fraction`. Missing coefficients are zero.
+
+| Function | Result |
+|---|---|
+| `chain_moments(order, n_m=1)` | List of $\langle 0\vert H^{2j}\vert 0\rangle$ for $j=0,\ldots,J$ with $J=$ `order`. |
+| `two_time_moments(order, n_m=1)` | Dictionary indexed by $(a,b)$ for $\langle 0\vert H^a\hat p H^b\vert 0\rangle$ with $a+b$ even and at most `order`. |
+| `spectral_coefficients(n_m=1, order=4)` | `shift`, `log_weight`, `phase` and `diagonal` dictionaries. Each key $(k,d)$ denotes the coefficient of $N_{\rm W}^{-k}\omega^d$, with $N_{\rm W}=N+(n_m+1)/2$. |
+| `spectral_weights(n_m=1, order=5)` | Log-weight coefficients alone, through order five. |
+
+The chain moments determine the frequency shift and log weight by exact polynomial matching. The phase remainder and diagonal shift use previously derived zero-mode and two-time formulas. The fourth-order phase uses $Q_4=0$ for the additional kernel correction. For one and two mode pairs, fifth-order two-time moments, harmonic layers and the zero mode uniquely give this value within the symmetric even polynomial ansatz of total degree at most six. For other mode counts it remains an assumption. The fifth-order weight does not increase the order of `spectral_number`. The lossless first-layer field formulas are research results in the Chinese notes (§1.6) and have no public operator API.

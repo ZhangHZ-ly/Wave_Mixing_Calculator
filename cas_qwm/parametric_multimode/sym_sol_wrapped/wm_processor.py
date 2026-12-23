@@ -1,6 +1,4 @@
 from collections import defaultdict
-from contextlib import contextmanager
-from contextvars import ContextVar
 from itertools import product
 from math import comb
 from collections.abc import Sequence
@@ -35,24 +33,7 @@ from sympy.functions.elementary.hyperbolic import cosh, sinh
 from sympy.functions.elementary.trigonometric import cos, sin
 from .multimode import (MultimodeCOP, MultimodeNum, MultimodeNum2)
 
-__all__ = ['WMProcessor', 'vac_pf', 'unify_radicand', 'pe_scope']
-
-_SCOPE = ContextVar('wm_pe_scope', default=None)
-
-
-@contextmanager
-def pe_scope(state: dict | None = None):
-    """
-    Evaluation scope: inside it, each WMProcessor uses its own PE copy (made on first use, with
-    empty caches) and function truncation order, so that the orders set inside do not outlive the
-    scope. `state` (the yielded dict of an earlier scope) resumes that scope.
-    """
-    token = _SCOPE.set({} if state is None else state)
-    try:
-        yield _SCOPE.get()
-    finally:
-        _SCOPE.reset(token)
-
+__all__ = ['WMProcessor', 'vac_pf', 'unify_radicand']
 
 def _collapse_boson_num(expr, vac_names):
     if not isinstance(expr, Expr) or expr.is_number:
@@ -165,8 +146,6 @@ class WMProcessor:
     2 for four-wave mixing, so that the parametric gain χ a_0^n is of order 0 in both).
     The strong driving field is always of order -1, the two weak fields of order 0.
     """
-    _func_order = 1
-
     def __init__(self, dc=True, nlc_order=1):
         self.dc = bool(dc)
         self.nd = BosonNum(a_p.name) if dc else BosonNum(a_i.name)
@@ -177,43 +156,11 @@ class WMProcessor:
         self.mmn2 = MultimodeNum2(*self.a[0].args[:3])
         self.base_orders = {**dict.fromkeys(self.a[0].names, S.Zero),
                             self.nd.name: S.NegativeOne, nlc: nlc_order}
-        self._pe = PE()
-        self._pe.register(MultimodeNum)
-        self._pe.register(MultimodeNum2)
-        self._pe.register(MultimodeCOP)
+        self.pe = PE()
+        self.pe.register(MultimodeNum)
+        self.pe.register(MultimodeNum2)
+        self.pe.register(MultimodeCOP)
         self._init_pe()
-
-    @property
-    def pe(self) -> PE:
-        """Perturbative expander: the copy of the current pe_scope, else the processor's own."""
-        st = _SCOPE.get()
-        if st is None:
-            return self._pe
-        if (pe := st.get(self)) is None:
-            pe = st[self] = self._pe.copy()
-        return pe
-
-    @pe.setter
-    def pe(self, pe: PE):
-        st = _SCOPE.get()
-        if st is None:
-            self._pe = pe
-        else:
-            st[self] = pe
-
-    @property
-    def func_order(self):
-        """Truncation order of functions / powers of inexact operator expressions (per pe_scope)."""
-        st = _SCOPE.get()
-        return self._func_order if st is None else st.get((self, 'func_order'), self._func_order)
-
-    @func_order.setter
-    def func_order(self, n):
-        st = _SCOPE.get()
-        if st is None:
-            self._func_order = n
-        else:
-            st[(self, 'func_order')] = n
 
     def _init_pe(self, clear=False):
         self.pe.update(self.base_orders, clear=clear)
@@ -297,44 +244,48 @@ class WMProcessor:
         from .substitution import SubsExpander
         return SubsExpander(self, subs).expand(sympify(expr), order)
 
-    def expand_func_d(self, func, order, *ds, with_order=False):
+    def expand_func_d(self, func, order=None, *ds, with_order=False):
         """
-        Perturbatively expands func(*ds) of WMWrapper-convertible arguments up to `order`.
+        Perturbatively expands func(*ds) of WMWrapper-convertible arguments, keeping the relative
+        accuracy of the inexact arguments: the result is accurate (and expanded) up to
+        flo + min_j(order_j - lo_j), with flo the leading order of func(*ds) and order_j, lo_j the
+        accuracy and leading orders of the inexact arguments. `order` caps it; it is required
+        when all arguments are exact (and for a constant func()).
         Returns the summed WMWrapper, or, if with_order=True, a generator of
         (WMWrapper, order) pairs, one per perturbative term (orders may repeat).
         Input validation is performed eagerly in both cases.
-        The summed result is accurate up to min(order, flo + min_j(order_j - lo_j)), with flo
-        the leading order of func and order_j, lo_j the accuracy and leading orders of the
-        inexact arguments.
         """
         from .wm_wrapper import WMWrapper
         if not ds:
+            if order is None:
+                raise ValueError('The expansion of a constant needs a truncation order.')
             terms = ((WMWrapper.from_val(t, self), o)
                      for t, o in self.pe.expand_expr(sympify(func()), order))
             if with_order:
                 return terms
             return self.d_add(*(t for t, _ in terms)).with_order(order, False)
 
+        def parts(w, n):
+            odl = defaultdict(list)
+            for k, v in w.dict_repr.items():
+                for p, op in self.pe.expand_pf(v, n, True):
+                    odl[op].append({k: p})
+            return {op: md for op, dl in odl.items() if (md := _merge_dicts(dl))}
+
         ord_lims, flo = self.pe.handle_order_limits(func, len(ds))
-        x0_list = []
-        perturb_list = []
+        ws, lows, x0_list = [], [], []
         rels = []  # relative accuracies of the inexact arguments
-        for j, (d, ol) in enumerate(zip(ds, ord_lims)):
+        for d, ol in zip(ds, ord_lims):
             w = WMWrapper.from_val(d, self)
             if w.b_left is not None:
                 raise ValueError('The expression does not support expand-with-func')
-            odl = defaultdict(list)
-            for k, v in w.dict_repr.items():
-                for p, op in self.pe.expand_pf(v, order, True):
-                    if op < ol:
-                        raise ValueError('The input exceeds order limit')
-                    odl[op].append({k: p})
-            odt = {op: md for op, dl in odl.items() if (md := _merge_dicts(dl))}
             if ol is S.NegativeInfinity:
-                if not odt:
+                if w.lo is S.Infinity:
                     raise ValueError('Unappropriate input for the function')
-                ol = min(odt)
-            v0 = odt.pop(ol, None)
+                ol = w.lo
+            elif w.lo < ol:
+                raise ValueError('The input exceeds order limit')
+            v0 = parts(w, ol).get(ol) if w.lo == ol else None
             if not v0:
                 x0_list.append(S.Zero)
             elif (v0.keys() == {(None,)} and v0[(None,)].npf == 0
@@ -344,9 +295,8 @@ class WMProcessor:
                 raise ValueError('Unappropriate input for the function')
             if not w.is_exact:
                 rels.append(w.order - ol)
-            for od, td in odt.items():
-                if td:
-                    perturb_list.append((j, od - ol, WMWrapper(self, td, None)))
+            ws.append(w)
+            lows.append(ol)
 
         dummies = tuple(Dummy() for _ in ds)
         f_sym = func(*dummies)
@@ -357,10 +307,22 @@ class WMProcessor:
             flo = fo
         if flo == fo and fle != fl:
             raise ValueError('The function is not properly defined')
-        nol = order - flo
+        # from the actual leading order of func(x0) (flo may be a lower generic bound)
+        lead = fo if fo not in (S.Infinity, S.NegativeInfinity) else flo
+        acc = min([lead + r for r in rels] + ([] if order is None else [order]), default=None)
+        if acc is None:
+            raise ValueError('A function or non-integer power of exact operator expressions '
+                             'needs a truncation order.')
+        nol = acc - flo
         if nol < 0:
             terms = iter(())
         else:
+            perturb_list = []
+            for j, (w, ol) in enumerate(zip(ws, lows)):
+                for od, td in parts(w, ol + nol).items():
+                    if od != ol:
+                        perturb_list.append((j, od - ol, WMWrapper(self, td, None)))
+
             @perturb_rec(_comm = lambda *_: False,
                          _is_comm = lambda d: getattr(d.as_scalar, 'is_commutative', False),
                          _is_num = lambda d: bool(d.as_scalar),
@@ -374,9 +336,6 @@ class WMProcessor:
 
         if with_order:
             return terms
-        # from the actual leading order of func(x0) (flo may be a lower generic bound)
-        lead = fo if fo not in (S.Infinity, S.NegativeInfinity) else flo
-        acc = min([order, *(lead + r for r in rels)])
         return self.d_add(*(t for t, _ in terms)).with_order(acc)
 
     def n_simp(self, expr):

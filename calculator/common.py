@@ -6,6 +6,7 @@ import math
 import tokenize
 from collections import OrderedDict
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from uuid import uuid4
 from typing import Any, Dict, List, Tuple
 
@@ -362,8 +363,18 @@ def symbol_assumptions(defn: Dict[str, Any]) -> Dict[str, bool]:
 
 
 def object_name(defn: Dict[str, Any]) -> str:
-    """Name of the object of a custom table entry: its object id (shared by its names and saved objects), else its name."""
-    return (defn.get('obj_id') or defn.get('name') or '').strip()
+    """
+    Name of the object of a custom table entry: its object id (shared by its names and saved objects),
+    else its name, followed by its order if that is not 0 (an object keeps one order).
+    """
+    if (obj_id := (defn.get('obj_id') or '').strip()):
+        return obj_id
+    name = (defn.get('name') or '').strip()
+    try:
+        order = Fraction(str(defn.get('order') or 0).strip())
+    except (ValueError, ZeroDivisionError):
+        return name
+    return f"{name}_o{str(order).replace('-', 'm').replace('/', '_')}" if order else name
 
 
 def symbol_object(defn: Dict[str, Any]) -> Symbol:

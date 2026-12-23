@@ -1,6 +1,7 @@
-"""Exact 1/N_0 expansion of <N_1> for down-conversion from a Fock drive |N_0> with vacuum weak modes, by a moment
-solver on the closed operator algebra y^a n_1^b n_2^c T_k (y = N_0 - n_0, T_k = a_0^k a_1†^k a_2†^k / N_0^{|k|/2});
-without loss on the chain algebra p^a E^k of the drive-pair chain, E_- E_+ = (1 - p/N_0)(p + 1)(p + n_m)."""
+"""Exact 1/N_0 expansion of Fock-sector moments of down-conversion from |N_0> with vacuum weak modes, by a moment
+solver on a closed operator algebra: without loss the chain algebra p^a B_k of the drive-pair chain (B_k = S_+^k,
+k >= 0; W^|k|, k < 0; W = (p + 1)(p + n_m) S_-, generator S_+ - (1 - p/N_0) W), with loss y^a n_1^b n_2^c T_k
+(y = N_0 - n_0, T_k = a_0^k a_1†^k a_2†^k / N_0^{|k|/2}; <N_1> only, one pair)."""
 from fractions import Fraction as Fr
 from math import factorial, comb
 import numpy as np
@@ -179,15 +180,19 @@ def _make_block(C, eps, d):
     return _Block(C, _eigs(C, eps, d))
 
 
-def _chain_matrices(D, n_m):
-    A = lambda x: (1 - _u * x) * (x + 1) * (x + n_m)
+def _chain_matrices(D, n_m, mismatch):
+    s = lambda x: x * (x + n_m - 1)
+    t = lambda x: (x + 1) * (x + n_m)
     A0, A1 = {}, {}
     for d in range(D + 1):
         for k in range(-d, d + 1):
-            f, a = _p ** (d - abs(k)), d - abs(k)
-            s = lambda x: f.subs(_p, x)
-            out = {k + 1: s(_p - 1) - f if k >= 0 else s(_p - 1) * A(_p - 1) - f * A(_p - k - 1),
-                   k - 1: -(s(_p + 1) * A(_p) - f * A(_p - k)) if k >= 1 else -(s(_p + 1) - f)}
+            a = d - abs(k)
+            f = _p ** a
+            sub = lambda x: f.subs(_p, x)
+            ow = f * (s(_p - k + 1) if k > 0 else 1)
+            wo = sub(_p + 1) * (t(_p) if k > 0 else 1)
+            out = {k + 1: sub(_p - 1) * (1 if k >= 0 else s(_p)) - f * (1 if k >= 0 else t(_p - k - 1)),
+                   k - 1: ow - wo + _u * (_p * wo - (_p - k) * ow + (ow if mismatch else 0))}
             r0, r1 = {}, {}
             for kk, Q in out.items():
                 for (ea, eu), co in Poly(expand(Q), _p, _u).terms():
@@ -198,9 +203,10 @@ def _chain_matrices(D, n_m):
     return A0, A1
 
 
-def _chain_series(J, keep, n_m):
-    D = J + 1
-    A0, A1 = _chain_matrices(D, n_m)
+def _chain_series(J, keep, n_m, observable):
+    obs = (0, 1) if observable == 'n1' else (0, 0)
+    D = J + obs[1]
+    A0, A1 = _chain_matrices(D, n_m, observable == 'a0')
     deg = lambda b: abs(b[0]) + b[1]
     by = [[(k, d - abs(k)) for k in range(-d, d + 1)] for d in range(D + 1)]
     pos = {b: (d, i) for d in range(D + 1) for i, b in enumerate(by[d])}
@@ -212,7 +218,7 @@ def _chain_series(J, keep, n_m):
                 if deg(g) == d:
                     C[pos[b][1]][pos[g][1]] += v
         blocks.append(_Block(C, [(Fr(2 * j), 1) for j in range(-d, d + 1)]))
-    return _propagate(J, keep, D, by, pos, A0, A1, blocks, (0, 0), (0, 1), 0)
+    return _propagate(J, keep, D, by, pos, A0, A1, blocks, (0, 0), obs, 0)
 
 
 def _propagate(J, keep, D, by, pos, A0, A1, blocks, vac, obs, eps):
@@ -242,22 +248,23 @@ def _propagate(J, keep, D, by, pos, A0, A1, blocks, vac, obs, eps):
             else:
                 cur.append(blocks[d].solve(x0, src))
         m.append(cur)
-    i1 = pos[obs][1]
-    return [{key: vec[i1] for key, vec in m[j][1].items() if vec[i1]} for j in range(J + 1)]
+    d1, i1 = pos[obs]
+    return [{key: vec[i1] for key, vec in m[j][d1].items() if vec[i1]} for j in range(J + 1)]
 
 
-def moment_series(eps, J, keep, n_m=1, workers=1):
+def moment_series(eps, J, keep, n_m=1, workers=1, observable='n1'):
     """
-    [f_j], <N_1> (summed over the n_m signal modes) = Σ_j N_0^{-j} f_j(g), f_j = {(exponent, power of g): coeff},
-    exact for rational ε = `eps` (weak-mode loss; n_m > 1 only without loss). From order keep + 1 on only the
-    layers 0, ..., keep (exponents >= 2λ(j + 1 - keep)) are kept. `workers` > 1 builds the degree blocks in
-    parallel processes (with loss only).
+    [f_j], <O> = Σ_j N_0^{-j} f_j(g) in the sector N_0, f_j = {(exponent, power of g): coeff}, exact for rational
+    ε = `eps` (weak-mode loss; only `observable`='n1' and n_m = 1). `observable`: 'n1' (<N_1> summed over the n_m
+    signal modes) or 'a0' (f_N = <N_0| e^{iHt} a_0 e^{-iHt} |N_0 + 1> / sqrt(N_0 + 1) with g = χ t sqrt(N_0)). From
+    order keep + 1 on only the layers 0, ..., keep are kept. `workers` > 1 builds the degree blocks in parallel
+    processes (with loss only).
     """
     eps = Fr(eps)
-    if eps and n_m != 1:
-        raise ValueError('the moment algebra closes for n_m > 1 only without loss')
+    if eps and (n_m != 1 or observable != 'n1'):
+        raise ValueError('with loss the moment algebra closes only for <N_1> of one pair')
     if not eps:
-        return _chain_series(J, keep, n_m)
+        return _chain_series(J, keep, n_m, observable)
     D = J + 1
     A0, A1 = _matrices(D, eps, n_m)
     deg = lambda b: abs(b[0]) + sum(b[1:])
