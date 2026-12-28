@@ -65,7 +65,7 @@ function updateWmModeTag() {
 function getWmCascadeSymbol() {
   const chk = document.getElementById('wm-cascade');
   if (!chk || !chk.checked) return null;
-  // An empty box falls back to the time t (its identifier shown as placeholder)
+  // An empty box falls back to the preset time identifier.
   return (document.getElementById('wm-cascade-symbol')?.value || '').trim() || presetName('t') || 't';
 }
 
@@ -265,6 +265,7 @@ async function confirmWmWarnings(input, ctx, output) {
     ['order', checks.insufficient_orders, list => confirmOrderWarning(list, ctx.orderVal)]
   ];
   for (const [kind, list, confirmFn] of warnings) {
+    if (list.length && exampleRequestSignal) throw new Error(`Example stopped due to a ${kind} conflict. Check the preset variables.`);
     if (list.length && !(await confirmFn(list))) {
       showOutputNote(output, `Calculation cancelled due to ${kind} inconsistency.`);
       return false;
@@ -367,6 +368,7 @@ function switchWmSubTab(subTabId) {
   const btn = btnId && document.getElementById(btnId);
   if (btn) btn.classList.add('active');
   sessionStorage.setItem('qc_wm_subtab', subTabId);
-  onPlotSubTab(subTabId);
+  const pending = onPlotSubTab(subTabId);
   if (subTabId === 'wm-sub-assertions') updateAssertLabels();
+  return pending;
 }

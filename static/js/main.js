@@ -14,11 +14,15 @@ function renderStaticMath(root = document.body) {
 }
 
 
+function clearSource(id) {
+  const input = document.getElementById(id);
+  input.value = '';
+  input.dispatchEvent(new Event('input'));
+}
+
 // Initialization
 document.addEventListener('DOMContentLoaded', () => {
   renderWorkspaceTable('tab2');
-  presetRow('pm').offTab = !getWmMismatch();
-  saveWmTableItemsToStorage();
   renderWorkspaceTable('tab3');
   syncObjectKeys().then(() => { renderWorkspaceTable('tab2'); renderWorkspaceTable('tab3'); });
   onModeTypeChange();
@@ -40,6 +44,7 @@ document.addEventListener('DOMContentLoaded', () => {
     inputEl.addEventListener('input', () => {
       const v = inputEl.value.trim();
       if (v) localStorage.setItem(key, v);
+      else localStorage.removeItem(key);
     });
   }
 

@@ -85,20 +85,19 @@ const DEFAULT_TABLE_ITEMS = [
   { id: '3', type: 'symbol', name: 'x', displayName: 'x', isReal: true, isInteger: false, isNonnegative: false, isPositive: false, notes: 'Default real parameter' }
 ];
 
-// Default entries of Tab 3: the preset variables (`preset`: their key), some of them out of the table
-// (`offTab`: listed only under Preset Variables)
+// All WM presets start in Preset Variables only. Users can show individual rows in the table.
 const DEFAULT_WM_TABLE_ITEMS = [
   { id: 'c1', type: 'symbol', preset: 'nlc', builtinKey: 'nlc', objId: 'nlc', name: 'nlc', displayName: '\\chi', isReal: true, isInteger: false, isNonnegative: true, isPositive: false, notes: 'Nonlinear coupling coefficient' },
-  { id: 'c2', type: 'symbol', preset: 'pm', builtinKey: 'pm', objId: 'pm', name: 'pm', displayName: '\\Delta k', isReal: true, isInteger: false, isNonnegative: false, isPositive: false, notes: 'Phase mismatch', offTab: true },
+  { id: 'c2', type: 'symbol', preset: 'pm', builtinKey: 'pm', objId: 'pm', name: 'pm', displayName: '\\Delta k', isReal: true, isInteger: false, isNonnegative: false, isPositive: false, notes: 'Phase mismatch' },
   { id: 'c3', type: 'evolved_op', preset: 'a_p', modeIndex: 0, name: 'a_p', displayName: 'a_0', notes: 'Evolved pump operator at time t' },
   { id: 'c4', type: 'evolved_op', preset: 'a_s', modeIndex: 1, name: 'a_s', displayName: 'a_1', notes: 'Evolved signal operator at time t' },
   { id: 'c5', type: 'evolved_op', preset: 'a_i', modeIndex: 2, name: 'a_i', displayName: 'a_2', notes: 'Evolved idler operator at time t' },
   ...WM_AMPLITUDE_ROWS,
   ...[['t', 't', 'Evolution time'], ['g', 'g', 'Parametric gain'], ['n_m', 'n_m', 'Number of mode pairs']].map(([key, disp, notes], k) => (
-    { id: `c${13 + k}`, type: 'preset', preset: key, name: key, displayName: disp, notes, offTab: true })),
+    { id: `c${13 + k}`, type: 'preset', preset: key, name: key, displayName: disp, notes })),
   ...['pump', 'signal', 'idler'].map((field, k) => (
-    { id: `c${16 + k}`, type: 'preset', preset: `a_${k}`, modeIndex: k, name: `a_${k}`, displayName: `a_${k}`, notes: `Input ${field} operator at t = 0`, offTab: true }))
-];
+    { id: `c${16 + k}`, type: 'preset', preset: `a_${k}`, modeIndex: k, name: `a_${k}`, displayName: `a_${k}`, notes: `Input ${field} operator at t = 0` }))
+].map(row => ({ ...row, offTab: true }));
 
 // Categories of the preset variables (by their keys), as listed under Preset Variables
 const WM_PRESET_GROUPS = [
@@ -318,6 +317,7 @@ async function checkSymbols(ws, names, latex = []) {
       { names, latex, workspace: ws === 'tab3' ? 'tab3' : 'tab2' }, 'Name check failed');
     return { errors: data.errors, keys: data.latex_keys, presets: data.latex_presets };
   } catch (e) {
+    if (e.name === 'AbortError') throw e;
     return { errors: names.map(() => e.message), keys: null, presets: null, failure: e.message };
   }
 }
@@ -394,7 +394,7 @@ function ensureWmPresets() {
       if (def.builtinKey) for (const f of SYMBOL_FLAG_KEYS) row[f] = def[f];
       continue;
     }
-    row = { ...deepClone(def), offTab: true };
+    row = deepClone(def);
     if (wmTableItems.some(x => x.name === def.name)) row.name = '';
     wmTableItems.push(row);
   }
@@ -600,8 +600,12 @@ async function resetTableDefaults(ws) {
   const isWm = ws === 'tab3', tab = isWm ? 'Tab 3' : 'Tab 2';
   if (!confirm(`Reset the ${tab} table to its default entries?`)) return;
   if (isWm) {
-    wmTableItems = deepClone(DEFAULT_WM_TABLE_ITEMS);
-    presetRow('pm').offTab = !getWmMismatch();
+    const defaults = deepClone(DEFAULT_WM_TABLE_ITEMS);
+    for (const row of defaults) {
+      const current = presetRow(row.preset);
+      if (current) row.offTab = !!current.offTab;
+    }
+    wmTableItems = defaults;
   } else {
     tableItems = deepClone(DEFAULT_TABLE_ITEMS);
   }
@@ -609,18 +613,6 @@ async function resetTableDefaults(ws) {
   await clearSavedVariables(ws);
   await syncObjectKeys();
   showToast(`${tab} table reset to defaults.`);
-}
-
-// The phase mismatch Δk is shown in the table while the phase mismatch is arbitrary
-function onWmMismatchChange() {
-  const pmRow = presetRow('pm');
-  const show = getWmMismatch();
-  if (pmRow && !!pmRow.offTab === show) {
-    pmRow.offTab = !show;
-    showToast(show ? 'Phase mismatch: Δk shown in the table.' : 'Phase matched: Δk hidden from the table.');
-  }
-  saveWmTableItemsToStorage();
-  onWmPresetChange();
 }
 
 // Gives every preset variable its default identifier, taken (after confirmation) from any other entry holding it

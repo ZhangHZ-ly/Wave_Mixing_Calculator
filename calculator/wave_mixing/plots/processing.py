@@ -31,6 +31,8 @@ _TAKE = {'re': np.real, 'im': np.imag, 'abs': np.abs, 'arg': np.angle}
 _EXP = r'$\langle\cdot\rangle$'
 # matplotlib (its rcParams and mathtext parser) is used by one thread at a time
 _MPL = threading.Lock()
+# Keep Computer Modern math intact in browsers without the fonts installed.
+_PLOT_RC = {'mathtext.fontset': 'cm', 'svg.fonttype': 'path', 'font.size': 10}
 
 
 @lru_cache(maxsize=None)
@@ -179,6 +181,8 @@ def combine(specs: List[Dict[str, Any]], title: str = '', legend_title: str = ''
 
 
 def _safe(text: str) -> str:
+    # MathText uses one dollar sign on each side, even for display math.
+    text = re.sub(r'\$\$([^$]+)\$\$', r'$\1$', text)
     try:
         for part in re.findall(r'\$[^$]*\$', text):
             _mathtext().parse(part)
@@ -245,7 +249,7 @@ def render(spec: Dict[str, Any], fmt: str = 'svg', rasterize: bool = False) -> s
     """SVG text, or a base64 PNG, of a plot specification (rasterize: 3D surfaces in an SVG)."""
     from matplotlib import rc_context
     from matplotlib.figure import Figure
-    with _MPL, rc_context({'svg.fonttype': 'none', 'font.size': 10}):
+    with _MPL, rc_context(_PLOT_RC):
         fig = Figure(figsize=(6.4, 4.8), layout='constrained')
         ax = _draw3d(fig, spec, rasterize) if spec['kind'] == '3d' else _draw2d(fig, spec)
         ax.set_title(_safe(spec['title'] + (f"\n{spec['subtitle']}" if spec.get('subtitle') else '')), fontsize=9)
@@ -259,7 +263,7 @@ def title_svg(text: str, size: float = 12) -> str:
     """SVG text of a figure title alone ($...$ as LaTeX), cropped to the text."""
     from matplotlib import rc_context
     from matplotlib.figure import Figure
-    with _MPL, rc_context({'svg.fonttype': 'none'}):
+    with _MPL, rc_context(_PLOT_RC):
         fig = Figure(figsize=(1, 0.3))
         fig.text(0.5, 0.5, _safe(text), ha='center', va='center', fontsize=size)
         buf = io.BytesIO()

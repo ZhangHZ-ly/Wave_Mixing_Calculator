@@ -44,6 +44,7 @@ window.addEventListener('error', function(e) {
     <div class="help-btns">
       <button class="btn btn-secondary help-btn" onclick="openHelp('intro')">Introduction</button>
       <button class="btn btn-secondary help-btn" onclick="openHelp('guide')">Tab Guidance</button>
+      <button class="btn btn-secondary help-btn" onclick="openExamples()">Examples</button>
     </div>
   </header>
 
@@ -60,7 +61,7 @@ window.addEventListener('error', function(e) {
       <div class="card-title">
         <span>Single-Mode Operator Reordering</span>
       </div>
-      <div class="form-grid">
+      <div class="form-grid" id="sm-mode-settings" style="margin-bottom: 1rem;">
         <div class="form-group">
           <label for="sm-type">Mode Type</label>
           <select id="sm-type" onchange="onModeTypeChange()">
@@ -71,7 +72,7 @@ window.addEventListener('error', function(e) {
 
         <div class="form-group">
           <label for="sm-name">Operator Name</label>
-          <input type="text" id="sm-name" value="a" placeholder="e.g. a, c, b_1">
+          <input type="text" id="sm-name">
           <span class="form-tip">Default 'a' for Boson, 'c' for Fermion</span>
         </div>
 
@@ -83,21 +84,22 @@ window.addEventListener('error', function(e) {
           </select>
         </div>
 
-        <div class="form-group" style="grid-column: 1 / -1;">
-          <label for="sm-exponents">Exponent Sequence</label>
-          <input type="text" id="sm-exponents" value="1, 2, 1" placeholder="e.g. 1, 2, 1 or 1, n_1, 2 (letters/underscores/digits for unknown symbols, other chars as separators)">
-          <span class="form-tip">Adjacent exponents alternately represent creation and annihilation operators; normal ordering is incompatible with undetermined symbols</span>
-        </div>
       </div>
 
-      <div class="btn-group">
-        <button class="btn btn-secondary" onclick="runSingleMode('original')">
+      <div class="form-group" style="margin-bottom: 1.25rem;">
+        <label for="sm-exponents">Exponent Sequence</label>
+        <input type="text" id="sm-exponents">
+        <span class="form-tip">Adjacent exponents alternately represent creation and annihilation operators; normal ordering is incompatible with undetermined symbols</span>
+      </div>
+
+      <div class="btn-group" style="width: fit-content;">
+        <button id="sm-btn-original" class="btn btn-secondary" onclick="runSingleMode('original')">
           Original Expression
         </button>
         <button id="sm-btn-pf" class="btn btn-primary" onclick="runSingleMode('patform')">
           Rewrite to PatForm
         </button>
-        <button class="btn btn-accent" onclick="runSingleMode('normal_order')">
+        <button id="sm-btn-normal" class="btn btn-accent" onclick="runSingleMode('normal_order')">
           Normal Order
         </button>
       </div>
@@ -148,18 +150,18 @@ window.addEventListener('error', function(e) {
             </label>
           </div>
         </div>
-        <textarea id="pf-input" rows="3" placeholder="e.g. (x*a + dag(a))**2 or Pat(a, 1, 2) + Pat(c, 1, 1) or saved PF variables like H" style="font-family: monospace; font-size: 1rem;">(x*a + dag(a))**2</textarea>
+        <textarea id="pf-input" rows="3" style="font-family: monospace; font-size: 1rem;"></textarea>
         <span class="form-tip"><b>Expand output:</b> Multiplies out products and integer powers in the number-operator coefficients, so that cancelling terms vanish.</span>
       </div>
 
       <div class="btn-group" style="margin-top: 1rem;">
-        <button class="btn btn-primary" onclick="runPf(false)">
+        <button class="btn btn-primary" id="pf-calculate" onclick="runPf(false)">
           Calculate
         </button>
-        <button class="btn btn-accent" onclick="runPf(true)">
+        <button class="btn btn-accent" id="pf-remainder" onclick="runPf(true)">
           Calculate with Remainder
         </button>
-        <button class="btn btn-secondary" onclick="document.getElementById('pf-input').value = ''">
+        <button class="btn btn-secondary" onclick="clearSource('pf-input')">
           Clear
         </button>
       </div>
@@ -194,8 +196,8 @@ window.addEventListener('error', function(e) {
             <button class="btn btn-secondary btn-sm" onclick="copyLatex(currentPfLatex)">
               Copy LaTeX
             </button>
-            <button class="btn btn-success btn-sm" onclick="openSaveAnswerModal('tab2')">
-              Save to Table as PF
+            <button class="btn btn-success btn-sm" id="pf-save" onclick="openSaveAnswerModal('tab2')">
+              Save to Table
             </button>
           </div>
         </div>
@@ -212,13 +214,12 @@ window.addEventListener('error', function(e) {
           </button>
           <div class="dropdown" id="addDropdown">
             <button class="btn btn-primary btn-sm" onclick="toggleDropdown('addDropdown')">
-              Add / Create ▼
+              Add Variable ▼
             </button>
             <div class="dropdown-content">
               <button onclick="openSymbolModal(null, 'tab2')">New Commutative Symbol</button>
-              <button onclick="openOperatorModal('boson', null, 'tab2')">New Boson Operator / Mode</button>
-              <button onclick="openOperatorModal('fermion', null, 'tab2')">New Fermion Operator / Mode</button>
-              <button onclick="openSaveAnswerModal('tab2')">Save Answer Area PF</button>
+              <button id="pf-add-mode" onclick="openOperatorModal('boson', null, 'tab2')">New Boson / Fermion Mode</button>
+              <button id="pf-save-alternative" onclick="openSaveAnswerModal('tab2')">Save Answer Area Expression</button>
             </div>
           </div>
         </div>
@@ -266,7 +267,7 @@ window.addEventListener('error', function(e) {
 
         <div class="form-group">
           <label for="wm-mismatch">Phase-Matching Condition</label>
-          <select id="wm-mismatch" onchange="onWmMismatchChange()">
+          <select id="wm-mismatch" onchange="onWmPresetChange()">
             <option value="false" selected>Phase Matched (Δk = 0)</option>
             <option value="true">Arbitrary Phase Mismatch</option>
           </select>
@@ -298,13 +299,13 @@ window.addEventListener('error', function(e) {
                 <input type="checkbox" id="wm-cascade" onchange="onWmCascadeToggle()">
                 Cascaded system
               </label><span class="wm-option-text wm-cascade-colon">: time</span>
-              <input type="text" id="wm-cascade-symbol" class="wm-cascade-input" maxlength="32" value="t" placeholder="t" spellcheck="false" autocomplete="off" title="Further evolution time: 't', a custom commutative symbol, or a new name (created as a nonnegative symbol)." oninput="onWmCascadeSymbolInput()">
+              <input type="text" id="wm-cascade-symbol" class="wm-cascade-input" maxlength="32" spellcheck="false" autocomplete="off" title="Further evolution time: 't', a custom commutative symbol, or a new name (created as a nonnegative symbol)." oninput="onWmCascadeSymbolInput()">
               <span class="wm-phase"><span class="wm-option-text">φ<sub>0</sub> =</span>
-                <input type="text" id="wm-cascade-phi-0" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Pump phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
+                <input type="text" id="wm-cascade-phi-0" class="wm-cascade-input wm-cascade-phase" maxlength="32" spellcheck="false" autocomplete="off" title="Pump phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
               <span class="wm-phase"><span class="wm-option-text">φ<sub>1</sub> =</span>
-                <input type="text" id="wm-cascade-phi-1" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Signal phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
+                <input type="text" id="wm-cascade-phi-1" class="wm-cascade-input wm-cascade-phase" maxlength="32" spellcheck="false" autocomplete="off" title="Signal phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
               <span class="wm-phase"><span class="wm-option-text">φ<sub>2</sub> =</span>
-                <input type="text" id="wm-cascade-phi-2" class="wm-cascade-input wm-cascade-phase" maxlength="32" value="0" placeholder="0" spellcheck="false" autocomplete="off" title="Idler phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
+                <input type="text" id="wm-cascade-phi-2" class="wm-cascade-input wm-cascade-phase" maxlength="32" spellcheck="false" autocomplete="off" title="Idler phase change: a number such as pi/2 or a custom real symbol" oninput="onWmCascadeSymbolInput(this)"></span>
             </span>
             <span class="wm-option" title="Replace multimode operators with single-mode operators.">
               <label class="checkbox-label wm-option-label">
@@ -319,14 +320,14 @@ window.addEventListener('error', function(e) {
             </span>
           </div>
         </div>
-        <textarea id="wm-input" rows="3" placeholder="e.g. dag(a_p) a_p - N_(a_p) or a_s dag(a_s) + dag(a_i) a_i or a_s a_i" style="font-family: monospace; font-size: 1rem;">dag(a_p) a_p - N_(a_p)</textarea>
+        <textarea id="wm-input" rows="3" style="font-family: monospace; font-size: 1rem;"></textarea>
       </div>
 
       <div class="btn-group" style="margin-top: 1rem;">
-        <button class="btn btn-primary" onclick="runWm()">
+        <button class="btn btn-primary" id="wm-calculate" onclick="runWm()">
           Calculate Evolution
         </button>
-        <button class="btn btn-secondary" onclick="document.getElementById('wm-input').value = ''">
+        <button class="btn btn-secondary" onclick="clearSource('wm-input')">
           Clear
         </button>
       </div>
@@ -383,7 +384,7 @@ window.addEventListener('error', function(e) {
             </button>
             <div class="dropdown" id="addWmDropdown">
               <button class="btn btn-primary btn-sm" onclick="toggleDropdown('addWmDropdown')">
-                Add / Create ▼
+                Add Variable ▼
               </button>
               <div class="dropdown-content">
                 <button onclick="openSymbolModal(null, 'tab3')">New Commutative Symbol</button>
@@ -462,7 +463,7 @@ window.addEventListener('error', function(e) {
         </div>
 
         <div class="btn-group">
-          <button class="btn btn-primary" onclick="runWmAssertions()">
+          <button id="assert-calculate" class="btn btn-primary" onclick="runWmAssertions()">
             Calculate under Assertions
           </button>
           <button class="btn btn-secondary" onclick="clearWmAssertions()">
@@ -520,19 +521,25 @@ window.addEventListener('error', function(e) {
           Tips: Separate discrete values with commas or spaces, or join two numbers with <code>~</code> or <code>;</code> for ranged parameters.
         </p>
 
-        <div class="plot-run-row">
-          <input id="plot-ytitle" type="text" class="plot-title-input" placeholder="Y-axis label" spellcheck="false" autocomplete="off"
-                 title="Title of the expectation value axis ($...$ as LaTeX)">
-          <input id="plot-title" type="text" class="plot-title-input" placeholder="Title" spellcheck="false" autocomplete="off"
-                 title="Title of the figure ($...$ as LaTeX); blank: the main input">
-          <label class="plot-component-label" for="plot-component">Complex output treatment</label>
-          <select id="plot-component" class="plot-component" title="Component of a complex expectation value">
-            <option value="auto">Auto (Re if real, else abs)</option>
-            <option value="re">Re</option>
-            <option value="im">Im</option>
-            <option value="abs">abs</option>
-            <option value="arg">arg</option>
-          </select>
+        <div class="plot-size-row plot-run-row">
+          <label for="plot-ytitle" title="Label for the y-axis in 2D or the z-axis in 3D. Use $...$ for math.">
+            Output axis label
+            <input id="plot-ytitle" type="text" class="plot-title-input" spellcheck="false" autocomplete="off">
+          </label>
+          <label for="plot-title" title="Leave blank to use the input expression as the title. Use $...$ for math.">
+            Title
+            <input id="plot-title" type="text" class="plot-title-input" spellcheck="false" autocomplete="off">
+          </label>
+          <label for="plot-component" title="Choose which component of the expectation value to plot. Auto uses the real part for real results and the magnitude otherwise.">
+            Complex output treatment
+            <select id="plot-component" class="plot-component">
+              <option value="auto">Auto (Re if real, else abs)</option>
+              <option value="re">Re</option>
+              <option value="im">Im</option>
+              <option value="abs">abs</option>
+              <option value="arg">arg</option>
+            </select>
+          </label>
           <span id="plot-run-wrap" class="plot-run-wrap">
             <button id="plot-run-btn" class="btn btn-primary" onclick="runPlot()">Plot / Calculate</button>
             <span class="plot-legal-tip"><strong>Legal input formats:</strong>
@@ -554,7 +561,7 @@ window.addEventListener('error', function(e) {
             <span style="color: var(--text-secondary); font-size: 0.95rem;">Assign the parameters and click Plot / Calculate...</span>
           </div>
           <div id="plot-section-controls" class="plot-subplot-controls plot-size-row" hidden>
-            <span>Section</span>
+            <span title="Draw a 2D slice through the current 3D surface.">Section</span>
             <span id="plot-section-line">from <span id="plot-section-coords"></span> =
               <input id="plot-section-start" type="text" class="plot-section-input" spellcheck="false" autocomplete="off" title="x, y (or a complex number x + y i)"> to
               <input id="plot-section-end" type="text" class="plot-section-input" spellcheck="false" autocomplete="off" title="x, y (or a complex number x + y i)"></span>
@@ -565,26 +572,26 @@ window.addEventListener('error', function(e) {
           </div>
           <div id="plot-subplot-controls" class="plot-subplot-controls" hidden>
             <div class="plot-size-row">
-              <span>Figure</span>
-              <input id="subplot-width" type="number" min="1" step="0.5" onchange="onSubplotSizeChange()"> ×
-              <input id="subplot-height" type="number" min="0" step="0.5" onchange="onSubplotSizeChange()"> in
-              <span style="margin-left: 1rem;">Grid</span>
-              <input id="subplot-rows" type="number" min="0" step="1" onchange="onSubplotSizeChange()"> ×
-              <input id="subplot-cols" type="number" min="0" step="1" onchange="onSubplotSizeChange()">
+              <span title="Width × height of the entire figure in inches. Set height to 0 to fit the grid.">Figure</span>
+              <input id="subplot-width" title="Figure width in inches" type="number" min="1" step="0.5" onchange="onSubplotSizeChange()"> ×
+              <input id="subplot-height" title="Figure height in inches. Use 0 for automatic height." type="number" min="0" step="0.5" onchange="onSubplotSizeChange()"> in
+              <span style="margin-left: 1rem;" title="Rows × columns. Plots fill each row from left to right. Set either dimension to 0 for automatic sizing.">Grid</span>
+              <input id="subplot-rows" title="Minimum number of rows" type="number" min="0" step="1" onchange="onSubplotSizeChange()"> ×
+              <input id="subplot-cols" title="Number of columns" type="number" min="0" step="1" onchange="onSubplotSizeChange()">
               <span class="form-tip">(height and rows × columns 0: automatic)</span>
             </div>
             <div class="plot-size-row">
-              <span>Title</span>
+              <label for="subplot-title" title="Title above the entire grid. Leave blank for no title. Use $...$ for math.">Title</label>
               <input id="subplot-title" type="text" class="plot-title-input" spellcheck="false" autocomplete="off"
                      title="Title of the whole figure ($...$ as LaTeX); blank: none" onchange="onSubplotTitleChange()">
-              <span style="margin-left: 1rem;">Gap</span>
-              <input id="subplot-gap" type="number" min="0" step="0.05" onchange="onSubplotSizeChange()"> in
-              <label class="checkbox-label" for="subplot-labels" style="margin-left: 1rem;">
+              <label for="subplot-gap" style="margin-left: 1rem;" title="Space between adjacent rows and columns in inches.">Gap</label>
+              <input id="subplot-gap" title="Spacing in inches" type="number" min="0" step="0.05" onchange="onSubplotSizeChange()"> in
+              <label class="checkbox-label" for="subplot-labels" style="margin-left: 1rem;" title="Add a letter above each plot in table order.">
                 <input type="checkbox" id="subplot-labels" onchange="onSubplotSizeChange()"> Cell labels (a), (b), ...
               </label>
             </div>
             <table class="custom-table plot-cells-table">
-              <thead><tr><th style="width: 50px;" class="col-center">#</th><th>Plot object</th><th style="width: 110px;">Column span</th><th style="width: 110px;">Row span</th><th style="width: 160px;" class="col-center">Actions</th></tr></thead>
+              <thead><tr><th style="width: 50px;" class="col-center">#</th><th>Plot object</th><th style="width: 110px;" title="Number of grid columns occupied by this plot.">Column span</th><th style="width: 110px;" title="Number of grid rows occupied by this plot.">Row span</th><th style="width: 160px;" class="col-center">Actions</th></tr></thead>
               <tbody id="subplotCellsBody"></tbody>
             </table>
           </div>
@@ -720,16 +727,18 @@ window.addEventListener('error', function(e) {
       <button class="modal-close-btn" onclick="closeModal('operatorModal')">&times;</button>
     </div>
     <div class="modal-body">
-      <div class="form-group" id="op-kind-group" style="margin-bottom: 0.75rem;">
-        <label for="op-kind">Operator Type</label>
-        <select id="op-kind" onchange="onOpKindChanged()">
-          <option value="boson">Boson Operator</option>
-          <option value="fermion">Fermion Operator</option>
-        </select>
-      </div>
-      <div class="form-group" style="margin-bottom: 0.75rem;">
-        <label for="op-var-name">Identifier Name (Valid Python variable name)</label>
-        <input type="text" id="op-var-name" placeholder="e.g. a, c, b_1">
+      <div id="op-mode-fields">
+        <div class="form-group" id="op-kind-group" style="margin-bottom: 0.75rem;">
+          <label for="op-kind">Operator Type</label>
+          <select id="op-kind" onchange="onOpKindChanged()">
+            <option value="boson">Boson Operator</option>
+            <option value="fermion">Fermion Operator</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom: 0.75rem;">
+          <label for="op-var-name">Identifier Name (Valid Python variable name)</label>
+          <input type="text" id="op-var-name" placeholder="e.g. a, c, b_1">
+        </div>
       </div>
       <div class="form-group" style="margin-bottom: 0.75rem;">
         <label for="op-disp">Display Text / LaTeX (defaults to identifier name)</label>
@@ -796,7 +805,7 @@ window.addEventListener('error', function(e) {
     </div>
     <div class="modal-footer">
       <button class="btn btn-secondary btn-sm" onclick="closeModal('saveAnswerModal')">Cancel</button>
-      <button class="btn btn-success btn-sm" onclick="saveAnswerExpression()">Save to Table</button>
+      <button class="btn btn-success btn-sm" onclick="saveAnswerExpression()">Save</button>
     </div>
   </div>
 </div>
@@ -962,6 +971,22 @@ window.addEventListener('error', function(e) {
   </div>
 </div>
 
+<div id="examplesModal" class="modal-overlay">
+  <div class="modal help-modal examples-modal" role="dialog" aria-modal="true" aria-labelledby="examples-title">
+    <div class="modal-header">
+      <span id="examples-title">Examples</span>
+      <button class="modal-close-btn" aria-label="Close" onclick="closeModal('examplesModal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="example-tabs" class="help-tabs"></div>
+      <div class="example-layout">
+        <nav id="example-list" aria-label="Examples"></nav>
+        <article id="example-details" class="help-content"></article>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Toast -->
 <div id="toast" class="toast">LaTeX copied to clipboard!</div>
 
@@ -977,6 +1002,9 @@ window.addEventListener('error', function(e) {
   <script src="/static/js/tab3_wm/general.js"></script>
   <script src="/static/js/tab3_wm/assertions.js"></script>
   <script src="/static/js/tab3_wm/plot.js"></script>
+  <script src="/static/js/example_history.js"></script>
+  <script src="/static/js/tab3_wm/examples.js"></script>
+  <script src="/static/js/examples.js"></script>
   <script src="/static/js/main.js"></script>
 
 </body>

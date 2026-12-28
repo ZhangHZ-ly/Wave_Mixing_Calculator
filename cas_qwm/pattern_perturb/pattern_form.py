@@ -227,37 +227,35 @@ class BSC:
                         if reserve_unshifted:
                             _local.rem_to_del[bb].discard(T)
                 if rn is not S.Zero:
+                    # T has already crossed R[:n] when it reaches this mode.
+                    if n:
+                        rn = NumShift(rn, 1, R[:n]).doit(deep=False)
                     rrt.append(Mul(*R[:n], rn.xreplace({bb: b}), *R[n+1:]))
             if rrt:
                 rem.append(Mul(*L, Add(*rrt), evaluate=(len(rrt)==1)))
             del rrt
         l, r = len(L), len(R)
-        i = j = j_prev = 0
+        i = j = 0
         while i < l and j < r:
-            if _key(L[i]) < _key(R[j]):
-                if j_prev != j:
-                    c = Commutator(Mul(*L[i:], evaluate=False),
-                                    Mul(*R[j_prev:j], evaluate=False))
-                    rem.append(Mul(*new[:j_prev-j], c, *R[j:], *tail))
-                    j_prev =j
-                new.append(L[i])
-                i += 1
-            elif _key(L[i]) > _key(R[j]):
-                new.append(R[j])
+            # Move the smaller right block across the entire left suffix
+            # before combining equal modes, e.g. b (a† b†) with a < b.
+            start = j
+            while j < r and _key(R[j]) < _key(L[i]):
+                j += 1
+            if start < j:
+                c = Commutator(Mul(*L[i:], evaluate=False),
+                               Mul(*R[start:j], evaluate=False))
+                rem.append(Mul(*new, c, *R[j:], *tail))
+                new.extend(R[start:j])
+            if j < r and _key(L[i]) == _key(R[j]):
+                if i + 1 < l:
+                    c = Commutator(Mul(*L[i+1:], evaluate=False), R[j])
+                    rem.append(Mul(*new, L[i], c, *R[j+1:], *tail))
+                new.append(mul_pattern(L[i], R[j])[0])
                 j += 1
             else:
-                np = mul_pattern(L[i], R[j])[0]
-                j += 1
-                c = Commutator(Mul(*L[i+1:], evaluate=False),
-                               Mul(*R[j_prev:j], evaluate=False))
-                rem.append(Mul(*new, L[i], c, *R[j:], *tail))
-                i += 1
-                j_prev = j
-                new.append(np)
-        if j_prev != j:
-            c = Commutator(Mul(*L[i:], evaluate=False),
-                            Mul(*R[j_prev:j], evaluate=False))
-            rem.append(Mul(*new[:j_prev-j], c, *R[j:], *tail))
+                new.append(L[i])
+            i += 1
         return (*new, *L[i:], *R[j:]), Mul(*reversed(tail)), Add(*rem)
     def sort_rem_pat(self):
         if not hasattr(self, 'remainder_pat'):
@@ -334,8 +332,6 @@ class FSC:
             if ls is None:
                 self.result = None
                 self.tail = S.Zero
-                if rs is None:
-                    self.remainder = S.Zero
             elif R.result is None:
                 self.result = None
                 self.tail = S.Zero
@@ -374,8 +370,10 @@ class FSC:
 
     def merge_rem(self, R):
         L, T, r = self.result_rem()
-        if L is None or R is None:
+        if R is None:
             return None, S.Zero, S.Zero
+        if L is None:
+            return None, S.Zero, Mul(r, *R)
         new = []
         rem = []
         if r is not S.Zero:
@@ -430,22 +428,11 @@ class FSC:
             R = FSC(tuple(self.pats[mid:]))
             ls, lt, lr = L.result_rem()
             rs, rt, rr = R.result_rem()
-            if ls is None:
-                self.result = None
-                self.tail = S.Zero
-                if rs is None:
-                    self.remainder = S.Zero
-                else:
-                    self.remainder = Mul(lr, *rs, R.tail)
-            elif R.result is None:
-                self.result = None
-                self.tail = S.Zero
-                self.remainder = Mul(*ls, lt, rr)
-            else:
-                self.result, t, rem = L.merge_rem(rs)
-                self.tail = S.Zero if self.result is None else Pow(S.NegativeOne, m1_base(t) + m1_base(rt))
-                self.remainder = Add(Mul(rem, rt),
-                                Mul(Mul(*ls, lt) + lr, rr))
+            self.result, t, rem = L.merge_rem(rs)
+            self.tail = S.Zero if self.result is None else Pow(S.NegativeOne, m1_base(t) + m1_base(rt))
+            # A nilpotent main product can still have a nonzero remainder.
+            left = lr if ls is None else Add(Mul(*ls, lt), lr)
+            self.remainder = Add(Mul(rem, rt), Mul(left, rr))
         return self.result, self.tail, self.remainder
 
 def is_pattern_form(*exprs: Expr) -> bool:
@@ -794,7 +781,7 @@ class PF:
                 if fp is not None:
                     a = (bp, fp)
                     sf[a] = sf.get(a, 0) + Mul(ft, bt, t)
-                    rem.append(Mul(br, t, *fs))
+                    rem.append(Mul(br, t, ft, *fp))
                 rem.append(Mul(Mul(*bp, bt) + br, t, fr))
         cache = dict(self._rem_cache)
         _rem_cache_update(cache, other._rem_cache)
@@ -1239,7 +1226,9 @@ class PFTreeNode:
                 new, rd = r.result_rem()
                 new_rem = Mul(pf.expr(), rd) if rd is not S.Zero else S.Zero
                 pf, mr = pf._mul_rem(new)
-                rem = Add(Mul(rem, Add(new.expr(), mr)), mr, new_rem)
+                # The previous remainder multiplies the whole incoming factor.
+                # mr belongs only to the product of the two main parts.
+                rem = Add(Mul(rem, Add(new.expr(), rd)), mr, new_rem)
         else:
             pf, rem = next(self.recur()).result_rem()
         if hasattr(self, 'limits'):

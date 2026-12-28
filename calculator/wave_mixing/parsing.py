@@ -406,7 +406,7 @@ def coherent_alpha(ctx: WMEvalContext) -> Symbol:
 def parse_number(text: str):
     """Exact SymPy number of a text such as 0.5, pi/2, 1+2i or 3j."""
     try:
-        v = safe_parse(re.sub(r'(?<=[\d.])\s*([ij])\b', r'*\1', text.strip()),
+        v = safe_parse(re.sub(r'(?<=[\d.])\s*(pi|[ij])\b', r'*\1', text.strip()),
                        {**CONSTANTS, 'j': I}, NUMBER_TRANSFORMS)
         z = complex(v.evalf())
     except (TypeError, ValueError, SyntaxError, AttributeError, SympifyError) as e:

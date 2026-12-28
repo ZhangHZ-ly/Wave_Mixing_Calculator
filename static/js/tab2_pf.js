@@ -48,6 +48,7 @@ async function runPf(useRem) {
       remainderContainer.style.display = 'none';
       currentPfRemainderLatex = '';
     }
+    return true;
   } catch (err) {
     showOutputError(output, err.message);
     remainderContainer.style.display = 'none';

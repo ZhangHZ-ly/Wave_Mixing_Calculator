@@ -9,17 +9,13 @@ function renderWorkspaceTable(ws) {
 
   const items = isWm ? wmTableItems : tableItems;
   const inputId = isWm ? 'wm-input' : 'pf-input';
-  if (isWm) {
-    renderPresetTable();
-    const casc = document.getElementById('wm-cascade-symbol');
-    if (casc) casc.placeholder = presetName('t') || 't';
-  }
+  if (isWm) renderPresetTable();
   const shown = items.filter(x => !x.offTab);
 
   if (!shown.length) {
     const emptyMsg = isWm
-      ? 'No defined entries. Click "Reset Defaults" or "Add / Create" in the top-right.'
-      : 'No defined symbols or operators. Click "Add / Create" in the top-right to create one.';
+      ? 'No entries shown. Open "Preset Variables" to show a preset or use "Add Variable" to create an entry.'
+      : 'No defined symbols or operators. Click "Add Variable" in the top-right to create one.';
     tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-secondary);">${emptyMsg}</td></tr>`;
     return;
   }
@@ -389,6 +385,10 @@ function startLeadingOrderInlineEdit(event, itemId, ws) {
 
 function onOpKindChanged() {
   const kind = document.getElementById('op-kind')?.value;
+  if (!activeEditItem && activeWorkspace === 'tab2') {
+    const name = document.getElementById('op-var-name');
+    if (name.value === (kind === 'boson' ? 'c' : 'a')) name.value = kind === 'boson' ? 'a' : 'c';
+  }
   const opOrderGroup = document.getElementById('op-order-group');
   if (opOrderGroup) {
     opOrderGroup.style.display = (kind === 'boson' && activeWorkspace === 'tab3') ? 'flex' : 'none';
@@ -576,6 +576,7 @@ function openOperatorModal(defaultKind, itemId, ws) {
 
   let title;
   if (item) title = (isEvolved ? 'Edit Evolved Operator: ' : 'Edit Field Operator: ') + item.name;
+  else if (!isWm) title = 'New Boson / Fermion Mode';
   else title = kind === 'boson' ? 'New Boson Operator' : 'New Fermion Operator';
   document.getElementById('operatorModalTitle').textContent = title;
 

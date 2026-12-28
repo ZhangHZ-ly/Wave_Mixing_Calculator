@@ -68,6 +68,14 @@ function showHelpPanel(id) {
 }
 
 function onHelpClick(e) {
+  const example = e.target.closest('a[href^="#example:"]');
+  if (example) {
+    e.preventDefault();
+    const [tab, index] = example.hash.slice(9).split('/');
+    closeModal('helpModal');
+    openExamples(tab, Number(index) || 0);
+    return;
+  }
   const btn = e.target.closest('.help-panel-btn');
   if (btn) {
     showHelpPanel(btn.dataset.panel);
@@ -146,8 +154,10 @@ function setBadge(id, text, cls) {
 // POST a JSON body and return the parsed response; throws with the backend detail on failure
 // Posts a request; saved expressions the backend asks for (status 409) are sent again with their
 // stored objects, and the stored objects it returns are kept
+let exampleRequestSignal;
 async function postJson(url, body, errorMsg) {
-  const post = b => fetch(url, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(b) });
+  const signal = exampleRequestSignal;
+  const post = b => fetch(url, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(b), signal });
   let res = await post(body);
   let data = await res.json();
   if (res.status === 409 && data.detail?.missing && body.named_expressions) {

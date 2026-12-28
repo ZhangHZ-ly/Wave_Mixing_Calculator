@@ -70,7 +70,7 @@ function onPlotSubTab(subTabId) {
   updateSeedControls();
   updatePlotSource();
   renderPlotObjects();
-  if (plotSource() && (!plotParams || plotParams.key !== plotRequestKey())) loadPlotParams();
+  if (plotSource() && (!plotParams || plotParams.key !== plotRequestKey())) return loadPlotParams();
 }
 
 function plotSource() {
@@ -177,10 +177,15 @@ function plotValueKind(text) {
   return { kind: n > 1 ? 'discrete' : 'single', n };
 }
 
-// [re, im] of a plain complex number such as -1, 2.5i or 1-0.5i; null for other expressions
+// Recognize common phase endpoints locally so a real interval stays one-dimensional.
 function parseComplex(text) {
   const s = text.replace(/\s+/g, '');
   const num = '(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?';
+  const phase = s.match(new RegExp(`^([+-]?)(?:(${num})\\*?)?pi(?:/(${num}))?$`));
+  if (phase) {
+    const value = (phase[1] === '-' ? -1 : 1) * (phase[2] ?? 1) * Math.PI / (phase[3] ?? 1);
+    return Number.isFinite(value) ? [value, 0] : null;
+  }
   let m = s.match(new RegExp(`^([+-]?)(${num})?\\*?[ij]$`));
   if (m) return [0, (m[1] === '-' ? -1 : 1) * (m[2] ? parseFloat(m[2]) : 1)];
   m = s.match(new RegExp(`^([+-]?${num})(?:([+-])(${num})?\\*?[ij])?$`));
