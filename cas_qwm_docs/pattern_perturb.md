@@ -71,7 +71,7 @@ x*Dagger(a) + a
 PatternForm({}, sin(a))
 ```
 
-`BSC` and `FSC` are the internal *sort contexts* used to merge sorted boson / fermion pattern sequences; they are exported for advanced use.
+`BSC` and `FSC` in `pattern_perturb.sort_context` are the internal *sort contexts* used to merge sorted boson / fermion pattern sequences; they are exported for advanced use.
 
 ## `PE` — perturbative expander
 
@@ -108,7 +108,9 @@ Further types are added to one of these kind by `register` — see the class met
 | `register(type, category, ...)` | Teach the expander the order rule of a new expression kind (`'c'` constant, `'s'` symbol, `'p'` pattern). |
 | `expand_expr(expr, n)` | Generator of `(term, order)` pairs up to order `n` (kept per `(expr, n)` until the orders change). |
 | `leading_order(expr)` | `(leading_term, order)`. |
-| `expand_pf(pf, n, with_order=False)` | Expansion of a `PF` object up to order `n`. |
+| `expand_pf(pf, n, with_order=False)` | Expand a PF or expression through order `n`. Returns the summed `PF` by default and an `OPF` with `with_order=True`. An existing OPF is truncated to at most its known accuracy. |
+| `by_order(pf, cap)` | Dictionary of the nonzero terms grouped by absolute order. |
+| `expand_func_pf(func, order, *args, with_order=False)` | Taylor expansion of a function of PFs or OPFs about scalar or number-operator leading parts. Returns an `OPF`, or grouped `(PF, order)` pairs. Set `order=None` to infer accuracy from inexact inputs. |
 | `lo_pf(pf)` | Leading-order part of a `PF` and its order. |
 | `lo_order_pf(pf)` | Leading order of a `PF` only (`oo` if it vanishes), without expanding it. |
 | `cohr_avr(expr, cohr_dict, n)` / `cohr_pf(pf, cohr_dict, n)` | Expectation value under coherent states `{mode: alpha}`, expanded up to order `n`. |
@@ -117,7 +119,7 @@ Further types are added to one of these kind by `register` — see the class met
 | `copy(cache=False)` | Copy of the expander. |
 | `clear_cache()` | Drop the cached leading orders and expansions. |
 
-Each cache (leading orders, expansions) holds two generations of `cache_cap` entries: when the new one is full it replaces the old one, and entries used meanwhile move back, so only entries unused for a generation are dropped. `cache_rotate=False` clears a full cache instead; `cache_cap=None` leaves it unbounded. Both are also attributes that can be changed later, e.g. `p.pe.cache_cap = 1 << 16` for a processor `p`.
+Each cache (leading orders, expression expansions, ordered PF products and expansions, Taylor derivatives) holds two generations of `cache_cap` entries. A full generation replaces the previous one and hits move back to the current generation. Use `cache_rotate=False` to discard a full generation immediately, `cache_cap=None` for unbounded storage or `cache_cap=0` to disable caching. Both settings can be changed on the expander.
 
 ```python
 >>> from cas_qwm import PE
@@ -141,6 +143,34 @@ eta*BP(a; 2)
 >>> pe.leading_order(x**2*sin(y) + x**3)
 (x**2*sin(y), 2)
 ```
+
+## `OPF` - pattern forms grouped by order
+
+`OPF(pe, {order: PF, ...}, order)` accepts already grouped terms. For a general expression use `pe.expand_pf(expr, order, with_order=True)`. The finite cutoff `A.order` records accuracy even when the last term cancels. Missing orders through that cutoff are zero. Treat `A.dict_repr` and its PFs as read-only.
+
+```python
+>>> from cas_qwm import PE
+>>> from sympy.physics.quantum.boson import BosonOp
+>>> a = BosonOp('a')
+>>> pe = PE({a.name: -1})
+>>> A = pe.expand_pf(a, 1, with_order=True)
+>>> B = A * A.adjoint()
+>>> B.order, sorted(B.dict_repr)
+(0, [-2, 0])
+>>> B[0].expr()
+1
+```
+
+Here $aa^\dagger=N_a+1$. The shift generates the order-zero term. Each ordered PF pair is multiplied once while cached. A higher cutoff expands that product again to include new shift terms. Reversing the factors uses a different entry.
+
+When a number shift changes an argument such as $x\sqrt{N+1}$ to $x\sqrt{N+2}$, the Taylor coefficients depend on the shift. The derivatives of the outer function can be shared before substitution. Each expander retains these derivatives through the highest order reached, subject to its cache capacity. Extending an expansion differentiates the cached partial derivative for the preceding order. The substituted coefficients remain specific to each shift.
+
+To iterate over grouped terms, use `A.dict_repr.items()` for `(order, PF)` pairs. The old `expand_pf(..., with_order=True)` generator could yield several terms at the same order.
+
+* `A.lo` is the lowest occupied order, or `oo` for an empty expansion. Addition keeps the smaller cutoff. Multiplication keeps $\min(k_A+\ell_B,k_B+\ell_A)$ for nonzero factors with cutoffs $k$ and leading orders $\ell$. Plain PFs and expressions are exact operands. For an OPF starting at $a$ and known through $k$, and an exact PF starting at $b$, either product is accurate through $k+b$. The OPF's expander therefore expands the PF through $k+b-a$ before multiplication. Factor order is preserved. In a mixed `pf_add`, the lowest finite accuracy determines the cutoff.
+* Use `A.adjoint_mul(B)` for $A^\dagger B$ with both shifts expanded together. Nonnegative integer powers use repeated squaring. Other powers use the same Taylor expansion as `pe.expand_func_pf`.
+* `A.expand(k)` can only lower the cutoff. `A.with_order(k)` explicitly assumes zero corrections when raising it. `A.pf()` sums the known orders into a PF and drops the accuracy information. `A.expr()` converts the sum to an expression.
+* Combine OPFs from the same expander. If its order rules change, expand the original inputs again. Clearing caches leaves existing expansions valid.
 
 ## `perturb_rec`
 

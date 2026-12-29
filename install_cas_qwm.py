@@ -18,7 +18,7 @@ from pathlib import Path
 PACKAGE = 'cas_qwm'
 SRC = Path(__file__).resolve().parent / PACKAGE
 MIN_PYTHON = (3, 10)
-DEPENDENCIES = {'sympy': '1.14.0', 'numpy': '2.5.5', 'scipy': '1.18.1'}
+DEPENDENCIES = {'sympy': '1.14.0', 'numpy': '2.5.5', 'scipy': '1.18.1', 'sortedcontainers': '2.4.0'}
 
 PROBE = """
 import json, sys, sysconfig
@@ -136,7 +136,7 @@ def main():
         print(f'  To match: "{python}" -m pip install {" ".join(wanted)}')
 
     if info['found']['sympy']:
-        run(python, f'import {PACKAGE}; {PACKAGE}.PF, {PACKAGE}.TWMSolver')
+        run(python, f'import {PACKAGE}; {PACKAGE}.PF, {PACKAGE}.OPF, {PACKAGE}.TWMSolver')
         print('[OK] Import check passed')
     if args.move:
         remove_source(dest)

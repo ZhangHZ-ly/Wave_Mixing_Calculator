@@ -36,7 +36,7 @@ from sympy.core.numbers import Rational
 from sympy.core.singleton import S
 from sympy.physics.quantum.dagger import Dagger
 from .op_pattern.boson_pattern import BosonNum
-from .pattern_perturb import PF, pf_add
+from .pattern_perturb import PF, OPF, pf_add
 from .jacobi.dsolve_lame import R, red, mul, diff_u, conj, solve_lame
 from .jacobi.elliptic_algebra import EllipticAlgebra, EllipticExpansion, ls_add, ls_scale, ls_map
 from .wm_variables import a_p, a_s, a_i, t_, nlc
@@ -99,8 +99,8 @@ class TWMDualSolver:
             ly[w] = -1
         self.X = strong[0]
         self.alg = EllipticAlgebra(_NOPS, lx, ly, ln, eps)
-        self.expansion = EllipticExpansion(self.alg, {_OPS[k]: -1 for k in strong})
-        self.pe = self.expansion
+        orders = {_OPS[k]: -1 for k in strong}
+        self.pe = self.expansion = EllipticExpansion(self.alg, orders)
         self._sols = {}
         self._data = {}
 
@@ -163,15 +163,22 @@ class TWMDualSolver:
             (dat['jkey'][key],) = (dat['TT'] * PF({key: S.One}).adjoint()).table
         return dat['jkey'][key]
 
+    def _rhs(self, dat, A, order=None):
+        """Right-hand side of the field equation, optionally at a single order."""
+        linear = PF.from_val(dat['c']) * A
+        cubic = A.adjoint_mul(A * A)
+        if order is None:
+            rhs = linear.pf() + dat['kappa'] * cubic.pf()
+        else:
+            rhs = linear[order - 2] + dat['kappa'] * cubic[order - 2]
+        return rhs.apply(lambda tl: self.alg.map(tl, lambda f: ls_scale(f, R.one, 2)))
+
     def residual(self, target, A, cap):
-        """b'' - λ²[c b + κ b† b b] of a PF b (u units), expanded up to order cap."""
-        dat = self._target_data(_MODES[target])
-        truncate, alg = self.expansion.truncate, self.alg
-        aa = truncate(A * A, cap - 1)
-        rhs = truncate(PF.from_val(dat['c']) * A + dat['kappa'] * (A.adjoint() * aa), cap - 2)
-        d2 = A.apply(lambda tl: alg.map(tl, lambda f: ls_map(f, lambda r: diff_u(diff_u(r)))))
-        l2 = rhs.apply(lambda tl: alg.map(tl, lambda f: ls_scale(f, R.one, 2)))
-        return truncate(d2 - l2, cap)
+        """Residual of the field equation in u units through order cap."""
+        A = self.pe.expand_pf(A, cap, with_order=True)
+        rhs = self._rhs(self._target_data(_MODES[target]), A)
+        d2 = A.pf().apply(lambda tl: self.alg.map(tl, lambda f: ls_map(f, lambda r: diff_u(diff_u(r)))))
+        return self.expansion.truncate(d2 - rhs, A.order)
 
     def _step(self, t, k):
         """
@@ -180,12 +187,11 @@ class TWMDualSolver:
         once, at a representative key K: g_K = (P + Q)_K / 2 and g_J(K) = J[(P - Q)_K / 2].
         """
         dat = self._target_data(t)
-        res = self.expansion.by_order(self.residual(t, pf_add(*self._sols[t]), k), k)
-        if any(o < k for o in res):
-            raise RuntimeError(f'nonzero residual at order {min(res)} while solving order {k}')
-        src = -res.get(k, PF())
-        b0 = self.expansion.by_order(dat['B0'], k).get(k, PF())
-        b1 = self.expansion.by_order(dat['B1'], k).get(k, PF())
+        # With the kth correction set to zero, the second derivative has no
+        # kth term. Only the RHS at k contributes to the source.
+        src = self._rhs(dat, self.sol_opf(t, k - 1).with_order(k), k)
+        b0 = self.pe.expand_pf(dat['B0'], k, with_order=True)[k]
+        b1 = self.pe.expand_pf(dat['B1'], k, with_order=True)[k]
         ins = (src, b0, b1)
         jins = tuple(self._J(dat, X, k) for X in ins)
         keys = set()
@@ -220,6 +226,10 @@ class TWMDualSolver:
         while len(sols) - 2 < order:
             sols.append(self._step(t, len(sols) - 1))
         return sols[:order + 2]
+
+    def sol_opf(self, target, order):
+        """The solution grouped by order, with its accuracy attached."""
+        return OPF(self.pe, dict(enumerate(self.get_sol(target, order), -1)), order)
 
     def sol_pf(self, target, order):
         """The solution accurate up to `order` as one PF."""

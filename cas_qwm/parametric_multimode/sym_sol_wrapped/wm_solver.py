@@ -87,8 +87,7 @@ class WMSolver(Sequence):
     def _expand_g(self, w: WMWrapper, order) -> WMWrapper:
         """
         Expands w to the given order and rewrites t_ as gain / gc for the g-domain dsolve.
-        The result is kept unlabeled (exact arithmetic): the recursion needs the products of
-        the lower-order solutions without truncation.
+        Drop the accuracy label during integration in the gain variable.
         """
         sub = {t_: gain / self.gc}
         return w.expand(order).apply(lambda t: t.subs(sub), on_npf=True).with_order(S.Infinity)
@@ -228,9 +227,14 @@ class TWMSolver(WMSolver):
 
     def _extend(self, order: int):
         i = order + 1
-        last_sol = self._get_sol(order - 1)
+        previous = self._get_sol(order - 1)
         p = self.processor
         dc = self.dc
+        # Set the unknown correction to zero. For the weak-field equation the
+        # product before multiplication by chi^2 needs orders through k - 2.
+        drive = 0 if dc else 2
+        last_sol = tuple(w.with_order(order - int(m == drive or order % 2))
+                         for m, w in enumerate(previous))
         gc_m2 = self.gc**(-2)
         if i & 1:
             s3 = S.NegativeOne if dc else S.One
@@ -255,7 +259,7 @@ class TWMSolver(WMSolver):
                 sol2 = _d2ts(2, a_i, Dagger(a_s),
                              last_sol[2] @ (pd @ last_sol[0]),
                              last_sol[1].adjoint() @ self.dd_last)
-                self._sol.append((last_sol[0], sol1, sol2))
+                self._sol.append((previous[0], sol1, sol2))
             else:
                 id_ = last_sol[2].adjoint()
                 sol0 = _d2ts(0, a_p, a_s,
@@ -264,7 +268,7 @@ class TWMSolver(WMSolver):
                 sol1 = _d2ts(1, a_s, a_p,
                              last_sol[0] @ self.dd_last.adjoint(),
                              last_sol[1] @ (last_sol[2] @ id_))
-                self._sol.append((sol0, sol1, last_sol[2]))
+                self._sol.append((sol0, sol1, previous[2]))
         else:
             def _d1ts():
                 b = self._sol[0][0] if dc else self._sol[0][2]
@@ -275,10 +279,10 @@ class TWMSolver(WMSolver):
 
             if dc:
                 self.dd_last = last_sol[1] @ last_sol[2]
-                self._sol.append((_d1ts(), *last_sol[1:]))
+                self._sol.append((_d1ts(), *previous[1:]))
             else:
                 self.dd_last = last_sol[1].adjoint() @ last_sol[0]
-                self._sol.append((*last_sol[:2], _d1ts()))
+                self._sol.append((*previous[:2], _d1ts()))
         return self._sol[i]
 
     def sol_expr(self, mode: int, order: int):
@@ -335,7 +339,8 @@ class FWMSolver(WMSolver):
             a_i: {(None,): PF({_vpk: dsd2(self.gc * t_, dict(),
                                               True, S.One, self.hpm / self.gc)})}
         })
-        sol_0 = (fwm0_0, self._unify(fwm0_1), self._unify(fwm0_2))
+        leading = (fwm0_0, self._unify(fwm0_1), self._unify(fwm0_2))
+        sol_0 = tuple(w.with_order(o) for w, o in zip(leading, self._SOL_ORDERS[1]))
 
         xpm_c = WMWrapper(p, {(None,): PF({((a_p,), ()): S.Half * MultimodeNum2(a_s.name, a_i.name)})})
         coeff = WMWrapper(p, {(None,): PF({((a_p,), ()): S.Half})})
@@ -346,7 +351,7 @@ class FWMSolver(WMSolver):
         s0 = w_rhs.apply(lambda t: self._unify(
             p.n_simp(dsd1(gain, p.p2s_group(t), subs=self.gc * t_))))
 
-        sol_1 = (sol_0[0] + s0, sol_0[1], sol_0[2])
+        sol_1 = (fwm0_0 + s0, sol_0[1], sol_0[2])
         # Each stored solution carries the highest order it applies to (with χ of order 2: the
         # pump has its leading order -1 and its first depletion correction s0 at 1, the next
         # one, not computed, at 3; the weak fields have their leading order 0 and their first

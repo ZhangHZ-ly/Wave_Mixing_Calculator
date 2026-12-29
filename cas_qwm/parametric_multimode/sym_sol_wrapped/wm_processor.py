@@ -2,8 +2,7 @@ from collections import defaultdict
 from itertools import product
 from math import comb
 from collections.abc import Sequence
-from functools import cached_property, lru_cache, reduce
-from operator import mul
+from functools import cached_property, lru_cache
 from sympy.core.singleton import S
 from sympy.core.sympify import sympify
 from sympy.core.expr import Expr
@@ -24,9 +23,8 @@ from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.commutator import Commutator
 from ...wm_variables import *
 from ...op_pattern import BosonNum, BosonPat, NumShift
-from ...pattern_perturb import BSC, PF, PF0, PF1, PE
+from ...pattern_perturb import BSC, PF, PF0, PF1, PE, OPF
 from ...pattern_perturb.pattern_form import pf_add, _vpk, _ps, _mps
-from ...pattern_perturb.perturb_expander import perturb_rec
 from ...dsolve_pm import group_terms, TR8h_selective, TR8_selective
 from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.hyperbolic import cosh, sinh
@@ -252,91 +250,20 @@ class WMProcessor:
         accuracy and leading orders of the inexact arguments. `order` caps it; it is required
         when all arguments are exact (and for a constant func()).
         Returns the summed WMWrapper, or, if with_order=True, a generator of
-        (WMWrapper, order) pairs, one per perturbative term (orders may repeat).
+        (WMWrapper, order) pairs, one per nonzero order.
         Input validation is performed eagerly in both cases.
         """
         from .wm_wrapper import WMWrapper
-        if not ds:
-            if order is None:
-                raise ValueError('The expansion of a constant needs a truncation order.')
-            terms = ((WMWrapper.from_val(t, self), o)
-                     for t, o in self.pe.expand_expr(sympify(func()), order))
-            if with_order:
-                return terms
-            return self.d_add(*(t for t, _ in terms)).with_order(order, False)
-
-        def parts(w, n):
-            odl = defaultdict(list)
-            for k, v in w.dict_repr.items():
-                for p, op in self.pe.expand_pf(v, n, True):
-                    odl[op].append({k: p})
-            return {op: md for op, dl in odl.items() if (md := _merge_dicts(dl))}
-
-        ord_lims, flo = self.pe.handle_order_limits(func, len(ds))
-        ws, lows, x0_list = [], [], []
-        rels = []  # relative accuracies of the inexact arguments
-        for d, ol in zip(ds, ord_lims):
-            w = WMWrapper.from_val(d, self)
-            if w.b_left is not None:
-                raise ValueError('The expression does not support expand-with-func')
-            if ol is S.NegativeInfinity:
-                if w.lo is S.Infinity:
-                    raise ValueError('Unappropriate input for the function')
-                ol = w.lo
-            elif w.lo < ol:
-                raise ValueError('The input exceeds order limit')
-            v0 = parts(w, ol).get(ol) if w.lo == ol else None
-            if not v0:
-                x0_list.append(S.Zero)
-            elif (v0.keys() == {(None,)} and v0[(None,)].npf == 0
-                  and v0[(None,)].table.keys() == {_vpk}):
-                x0_list.append(v0[(None,)].table[_vpk])
-            else:
-                raise ValueError('Unappropriate input for the function')
-            if not w.is_exact:
-                rels.append(w.order - ol)
-            ws.append(w)
-            lows.append(ol)
-
-        dummies = tuple(Dummy() for _ in ds)
-        f_sym = func(*dummies)
-        subs_dict = dict(zip(dummies, x0_list))
-        fl = f_sym.subs(subs_dict)
-        fle, fo = self.pe.leading_order(fl)
-        if flo is S.NegativeInfinity:
-            flo = fo
-        if flo == fo and fle != fl:
-            raise ValueError('The function is not properly defined')
-        # from the actual leading order of func(x0) (flo may be a lower generic bound)
-        lead = fo if fo not in (S.Infinity, S.NegativeInfinity) else flo
-        acc = min([lead + r for r in rels] + ([] if order is None else [order]), default=None)
-        if acc is None:
-            raise ValueError('A function or non-integer power of exact operator expressions '
-                             'needs a truncation order.')
-        nol = acc - flo
-        if nol < 0:
-            terms = iter(())
+        ws = [WMWrapper.from_val(d, self) for d in ds]
+        if any(w.b_left is not None for w in ws):
+            raise ValueError('The expression does not support expand-with-func')
+        if ws:
+            terms, acc = self.pe._func_terms(
+                func, order, ws, WMWrapper._parts, self.d_add, lambda v: WMWrapper(self, PF.from_val(v)))
+            result = self.d_add(*(t for t, _ in terms)).expand(acc)
         else:
-            perturb_list = []
-            for j, (w, ol) in enumerate(zip(ws, lows)):
-                for od, td in parts(w, ol + nol).items():
-                    if od != ol:
-                        perturb_list.append((j, od - ol, WMWrapper(self, td, None)))
-
-            @perturb_rec(_comm = lambda *_: False,
-                         _is_comm = lambda d: getattr(d.as_scalar, 'is_commutative', False),
-                         _is_num = lambda d: bool(d.as_scalar),
-                         _add=self.d_add, _mul=lambda args: reduce(mul, args), independent=True)
-            def term(df):
-                if (val := df.subs(subs_dict)) != 0:
-                    return WMWrapper(self, {(None,): PF({_vpk: val})}, None)
-
-            # perturb_rec yields orders relative to the leading order flo
-            terms = ((t, o + flo) for t, o in term(perturb_list, nol, dummies, f_sym))
-
-        if with_order:
-            return terms
-        return self.d_add(*(t for t, _ in terms)).with_order(acc)
+            result = WMWrapper(self, self.pe.expand_func_pf(func, order))
+        return result.expand(result.order, True) if with_order else result
 
     def n_simp(self, expr):
         n1, n2 = self.a[0].names
@@ -481,19 +408,17 @@ class WMProcessor:
         items = []
         orders = []  # accuracy orders of all terms, including vanishing ones
         for w in ws:
-            if isinstance(w, WMWrapper):
-                orders.append(w.order)
-            if not w:
+            if not isinstance(w, WMWrapper) and not w:
                 continue
-            if not isinstance(w, WMWrapper):
-                w = WMWrapper.from_val(w, self)
-            if w.dict_repr:
+            w = WMWrapper.from_val(w, self)
+            orders.append(w.order)
+            if w:
                 items.append(w)
         # the sum is accurate to the lowest order of its terms: the more accurate terms are
         # truncated there, so that the merged result needs no further truncation
         acc = min(orders, default=S.Infinity)
         items = [w if w.order == acc else w.with_order(acc) for w in items]
-        items = [w for w in items if w.dict_repr]
+        items = [w for w in items if w]
 
         if not items:
             return WMWrapper(self, {}, None, acc)
@@ -501,24 +426,24 @@ class WMProcessor:
             return items[0]
 
         if all(w.b_left is None for w in items):
-            return WMWrapper(self, _merge_dicts(w.dict_repr for w in items), None, acc, False)
+            return WMWrapper(self, _merge_dicts(w._coeffs for w in items), None, acc)
 
         if all(w.b_left is not None for w in items):
-            parities = {self.f_parity(tuple(w.dict_repr)) for w in items}
+            parities = {self.f_parity(tuple(w._coeffs)) for w in items}
             if len(parities) > 1:
                 raise ValueError("Cannot add single-mode weak-field operators of different parities")
             b_left = items[0].b_left
             result = defaultdict(list)
             for w in items:
                 if w.b_left == b_left:
-                    for k, v in w.dict_repr.items():
+                    for k, v in w._coeffs.items():
                         result[k].append(v)
                 else:
-                    for k, v in w.dict_repr.items():
+                    for k, v in w._coeffs.items():
                         for nk, nv in self.bd_swap(k, v, to_left=b_left).items():
                             result[nk].append(nv)
             out = {k: m for k, vs in result.items() if (m := _merge_dicts(vs))}
-            return WMWrapper(self, out, b_left if out else None, acc, False)
+            return WMWrapper(self, out, b_left if out else None, acc)
 
         raise ValueError("Cannot add expressions with and without single-mode weak-field operators")
 
@@ -559,9 +484,12 @@ class WMProcessor:
                     continue
                 k_right = _t_mul((mid, 1), k2) if use_mid_t else k2
                 for k_new, p_new in self.tp_swap(k_right, v1_mid, to_left=True):
-                    prod = p_new * v2
-                    if trunc and prod:
-                        prod = self.pe.expand_pf(prod, order)
+                    if isinstance(p_new, OPF):
+                        prod = p_new._mul(v2, order=order)
+                    else:
+                        prod = p_new * v2
+                        if trunc and prod:
+                            prod = self.pe.expand_pf(prod, order, with_order=True)
                     if prod:
                         d0[_t_mul(k1, k_new)].append(prod)
 
@@ -577,6 +505,16 @@ class WMProcessor:
             return
         if k == (None,):
             yield k, p
+            return
+        if isinstance(p, OPF):
+            # Weak-mode shifts preserve the order. Collect equal tuple keys
+            # before the next strong-mode product.
+            grouped = defaultdict(lambda: defaultdict(list))
+            for o, part in p.dict_repr.items():
+                for key, v in self.tp_swap(k, part, to_left):
+                    grouped[key][o].append(v)
+            for key, groups in grouped.items():
+                yield key, OPF(self.pe, {o: pf_add(*vs) for o, vs in groups.items()}, p.order)
             return
         pd = _pd(k)
         if p.npf != 0:
@@ -600,23 +538,27 @@ class WMProcessor:
         """
         Swaps the single-mode boson operator (a) and given PF (p) with Multimode operators.
         """
+        if isinstance(p, OPF):
+            parts = {o: self.bp_swap(a, part, s, to_left) for o, part in p.dict_repr.items()}
+            return tuple(OPF(self.pe, {o: pair[i] for o, pair in parts.items()}, p.order)
+                         for i in (0, 1))
         shift_n = lambda expr, b=a: s * NumShift(expr, 1 if to_left else -1, b).doit(deep=False)
         a_od = self.odag(a)
         table_a, table_od = dict(), dict()
         new_npf = s*(p.npf + (-1)**to_left*Commutator(a, p.npf))
-        pa = self.f_parity((a,))
         for (bs, fs), tail in p.table.items():
             a1, ec, bs_other = self.match_cop(bs)
-            if a1 is None or pa == a1:
+            if a1 is None or next(b.args[1] for b in bs if b.name == a.name) == a.is_annihilation:
                 table_a[(bs, fs)] = shift_n(tail)
-            elif ec == 1:
-                n = BosonNum(a.name) + Integer(a.is_annihilation==to_left)
-                new_tail = n*shift_n(tail) if to_left else shift_n(n*tail, a_od)
-                table_od[(bs_other, fs)] = new_tail
             else:
-                new_bs = tuple(bp if bp in bs_other else bp.left_base**(ec-1)
-                               for bp in bs)
-                table_od[(new_bs, fs)] = new_tail
+                # With a on the right, a^dag a contributes N and a a^dag
+                # contributes N+1. On the left, commute through all ec factors.
+                n = BosonNum(a.name) + int(not a.is_annihilation)
+                if not to_left:
+                    n += ec if a.is_annihilation else -ec
+                new_bs = bs_other if ec == 1 else tuple(
+                    bp if bp in bs_other else bp.left_base**(ec - 1) for bp in bs)
+                table_od[(new_bs, fs)] = n*shift_n(tail) if to_left else shift_n(n*tail, a_od)
         p_a = PF(table_a, new_npf) if (table_a or new_npf != 0) else PF0
         p_od = PF(table_od) if table_od else PF0
         return p_a, p_od
@@ -933,7 +875,7 @@ class WMProcessor:
         """
         new_d = defaultdict(list)
         for k, v in d.items():
-            if not isinstance(k, Sequence) or not k or not isinstance(v, PF):
+            if not isinstance(k, Sequence) or not k or not isinstance(v, (PF, OPF)):
                 return None
             i, *exps = k
             new_k = _tdz(i, exps)
@@ -943,8 +885,8 @@ class WMProcessor:
                 new_d[new_k].append(v)
         if order is S.Infinity:
             return {k: vs for k, v in new_d.items() if (vs := pf_add(*v))}
-        return {k: vs for k, v in new_d.items()
-                if (vs := pf_add(*v)) and (vs := self.pe.expand_pf(vs, order))}
+        return {k: vs for k, leaves in new_d.items()
+                if (vs := pf_add(*(self.pe.expand_pf(v, order, True) for v in leaves)))}
 
 def _t_mul(t1, t2, mid=None):
     if not isinstance(mid, bool):

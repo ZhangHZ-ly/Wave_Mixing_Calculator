@@ -1,6 +1,5 @@
 """Cascaded stages: an expression of a later stage evolved through an earlier one."""
 from __future__ import annotations
-from collections import defaultdict
 from sympy.core.add import Add
 from sympy.core.mul import Mul
 from sympy.core.singleton import S
@@ -195,12 +194,11 @@ def _sol_order(p, pieces: dict, order):
     drive_lo = p.base_orders[p.nd.name]
     # FWM: get_sol takes the highest solution not above the order
     req = -1
-    for o, ws in pieces.items():
-        has_weak = any(
+    for o, w in pieces.items():
+        has_weak = (
             (w.b_left is not None) or any(k != (None,) for k in w.dict_repr)
             or any(getattr(x, 'name', None) in weak_names or isinstance(x, (MultimodeNum, MultimodeNum2))
                    for x in w.expr.atoms(BosonOp, BosonPat, MultimodeNum, MultimodeNum2))
-            for w in ws
         )
         need = order - o + (S.Zero if has_weak else drive_lo)
         req = max(req, ceiling(need))
@@ -227,9 +225,7 @@ def cascade(w: WMWrapper, sol, order, t=None, cache: dict | None = None) -> WMWr
     :return: WMWrapper in the input operators of the earlier stage.
     """
     p = w.processor
-    pieces = defaultdict(list)
-    for x, o in w.expand(order, with_order=True):
-        pieces[o].append(x)
+    pieces = w._parts(order)
     if not pieces:
         return WMWrapper(p)
     rel = order - min(pieces)  # largest relative accuracy needed by any term
@@ -239,6 +235,6 @@ def cascade(w: WMWrapper, sol, order, t=None, cache: dict | None = None) -> WMWr
     get = getattr(sol, 'evolved_ops', sol.get_sol) if isinstance(sol, WMSolver) else sol
     ev = _Evolver(p, lambda: get(k), t, rel, store)
     try:
-        return p.d_add(*(ev.wrapper(p.d_add(*ws), order) for ws in pieces.values()))
+        return p.d_add(*(ev.wrapper(piece, order) for piece in pieces.values()))
     except ValueError as err:
         raise ValueError(f'Cascaded evolution: {err}') from None

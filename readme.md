@@ -99,7 +99,7 @@ and open **<http://127.0.0.1:8000>** in your browser.
 uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-> The first calculation of a given wave-mixing preset (and each higher retained order) solves the perturbative equations symbolically and may take from several seconds to minutes. Solutions are cached in the server process, so subsequent calculations with the same preset are fast. Restarting the server clears this cache. Intermediate simplifications are also kept in `cache/bn_simp.sqlite` (by `python main.py`), which survives restarts and is emptied when `cas_qwm` or SymPy change.
+> The first calculation of a given wave-mixing preset (and each higher retained order) solves the perturbative equations symbolically and may take from several seconds to minutes. Solutions are cached in the server process, so subsequent calculations with the same preset are fast. Restarting the server clears this cache. Intermediate simplifications are also kept in `cache/bn_simp.sqlite` (by `python main.py`), which survives restarts and is emptied when `cas_qwm` or SymPy change. The server checks the sources of the imported package, including after `install_cas_qwm.py --move`. OPF coefficients use the same simplification store. Ordered products, derivatives and elliptic tail IDs stay local to each process.
 
 To serve several users from one machine (e.g. a lab computer) as a shared server:
 

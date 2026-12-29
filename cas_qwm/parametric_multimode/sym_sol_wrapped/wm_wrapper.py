@@ -1,7 +1,7 @@
 import re
 import copy
 from collections import defaultdict
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import product
 from math import comb, factorial
 from sympy.core.singleton import S
@@ -18,7 +18,7 @@ from sympy.polys.polyerrors import PolynomialError
 from sympy.polys.polytools import Poly
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.dagger import Dagger
-from ...pattern_perturb import PF, PF0, PF1, pf
+from ...pattern_perturb import PF, PF0, PF1, pf, OPF
 from ...op_pattern import BosonNum, BosonPat, FermionPat
 from ...op_pattern.boson_pattern import fac
 from ...pattern_perturb.pattern_form import pf_add, _vpk, bn_simp
@@ -166,10 +166,15 @@ class WMWrapper:
         self.order = sympify(order)
         self._lo = None
         self._hash = None
-        if isinstance(dict_repr, PF):
-            dict_repr = {(None,): dict_repr} if dict_repr else dict()
+        if isinstance(dict_repr, (PF, OPF)):
+            dict_repr = {(None,): dict_repr}
         elif dict_repr is None:
-            dict_repr = dict()
+            dict_repr = {}
+        for value in dict_repr.values():
+            for leaf in value.values() if isinstance(value, dict) else (value,):
+                if isinstance(leaf, OPF):
+                    self.order = min(self.order, leaf.order)
+                    truncate = True
         # truncation order of the content (+oo: kept as it is)
         trunc = self.order if truncate else S.Infinity
         dr = self.processor._dr_prep(dict_repr, trunc)
@@ -183,15 +188,41 @@ class WMWrapper:
                     raise ValueError("Invalid dict_repr structure")
                 elif v:
                     new_dr[k] = v
-            self.dict_repr = new_dr
+            self._data = new_dr
             if new_dr:
                 parity = self.processor.f_parity(tuple(new_dr))
                 self.b_left = (self.dc ^ parity) if b_left is None else bool(b_left)
             else:
                 self.b_left = None
         else:
-            self.dict_repr = dr
+            self._data = dr
             self.b_left = None
+
+        self._revision = self.processor.pe._revision
+        self._grouped = truncate and not self.is_exact
+
+    def _map_leaves(self, tree, fn):
+        def node(d):
+            return {k: v for k, p in d.items() if (v := fn(p))}
+        if self.b_left is None:
+            return node(tree)
+        return {b: d for b, v in tree.items() if (d := node(v))}
+
+    @cached_property
+    def dict_repr(self):
+        """Summed PF view for output, substitutions, and serialization."""
+        return self._map_leaves(self._data, OPF.pf) if self._grouped else self._data
+
+    @property
+    def _coeffs(self):
+        """Finite arithmetic uses OPFs. Exact expressions stay unexpanded."""
+        if self.is_exact:
+            return self._data
+        pe = self.processor.pe
+        if self._grouped and self._revision == pe._revision:
+            return self._data
+        # A change of processor orders or a tail substitution needs fresh grouping.
+        return self._map_leaves(self.dict_repr, lambda p: pe.expand_pf(p, self.order, True))
 
     @property
     def dc(self) -> bool:
@@ -204,8 +235,8 @@ class WMWrapper:
         """
         proc = _as_processor(dc)
         if isinstance(val, cls):
-            return val if val.dc == proc.dc else cls(proc, val.dict_repr, val.b_left, val.order, False)
-        if isinstance(val, (PF, dict)):
+            return val if val.processor is proc else cls(proc, val.dict_repr, val.b_left, val.order, False)
+        if isinstance(val, (PF, OPF, dict)):
             return cls(proc, val, None)
         if isinstance(val, str) and val in proc.init_ops:
             return proc.init_ops[val]
@@ -250,7 +281,7 @@ class WMWrapper:
         return cls(proc, {(None,): pf(expr, as_dict=None)}, None)
 
     def __bool__(self) -> bool:
-        return bool(self.dict_repr)
+        return bool(self._data)
 
     def __repr__(self) -> str:
         o = '' if self.is_exact else f', order={self.order}'
@@ -263,9 +294,14 @@ class WMWrapper:
         to carry no terms beyond it).
         """
         order = sympify(order)
+        if order == self.order:
+            return self
         if truncate and order < self.order:
-            return WMWrapper(self.processor, self.dict_repr, self.b_left, order)
+            return self.expand(order)
         w = copy.copy(self)
+        w._data = self.dict_repr
+        w._grouped = False
+        w._lo = None
         w.order = order
         w._hash = None
         return w
@@ -277,9 +313,11 @@ class WMWrapper:
     @property
     def lo(self):
         """Leading perturbative order of the expression (S.Infinity if it vanishes)."""
-        if self._lo is None:
+        if self._lo is None or self._revision != self.processor.pe._revision:
             lo_pf = self.processor.pe.lo_order_pf
-            self._lo = min((lo_pf(v) for v in self._leaves()), default=S.Infinity)
+            data = self._coeffs
+            leaves = data.values() if self.b_left is None else (x for d in data.values() for x in d.values())
+            self._lo = min((lo_pf(v) for v in leaves), default=S.Infinity)
         return self._lo
 
     def _leaves(self):
@@ -325,8 +363,8 @@ class WMWrapper:
         p = self.processor
         target_left = not self.b_left
         swapped = [
-            WMWrapper(p, res, target_left)
-            for b, d in self.dict_repr.items()
+            WMWrapper(p, res, target_left, self.order)
+            for b, d in self._coeffs.items()
             if (res := p.bd_swap(b, d, to_left=target_left))
         ]
         if not swapped:
@@ -369,19 +407,19 @@ class WMWrapper:
         the terms of its lowest perturbative order. (None, oo) if it has single-mode keys
         or vanishes.
         """
-        if self.b_left is not None or not self.dict_repr:
+        if self.b_left is not None or not self._data:
             return None, S.Infinity
         pe = self.processor.pe
-        los = {k: pe.lo_pf(v) for k, v in self.dict_repr.items()}
+        los = {k: pe.lo_pf(v) for k, v in self._coeffs.items()}
         m = min(o for _, o in los.values())
         return WMWrapper(self.processor, {k: lp for k, (lp, o) in los.items() if o == m}, None), m
 
     @property
     def parity(self):
         """Returns the weak-field parity (0 or 1), or None if b_left is None."""
-        if self.b_left is None or not self.dict_repr:
+        if self.b_left is None or not self._data:
             return None
-        return self.processor.f_parity(tuple(self.dict_repr))
+        return self.processor.f_parity(tuple(self._data))
 
     def apply(self, f, on_npf=False) -> 'WMWrapper':
         """
@@ -406,31 +444,25 @@ class WMWrapper:
         return WMWrapper(self.processor, res, self.b_left if res else None, self.order, False)
 
     def expand(self, order, with_order=False):
-        """
-        Expands this WMWrapper to the given perturbative order.
-        If with_order=True, returns a generator of (WMWrapper, order) pairs, one per
-        perturbative term (orders may repeat). As in the plain expansion, the order is
-        counted on the PF parts; the weak-field and multimode keys are of order 0.
-        """
-        pe = self.processor.pe
-        if with_order:
-            return self._expand_terms(order)
-        return self.apply(lambda p: pe.expand_pf(p, order), on_npf=True).with_order(
-            min(self.order, order), False)
-
-    def _expand_terms(self, order):
-        """Yields (WMWrapper, order) pairs of the perturbative terms up to the given order."""
-        p = self.processor
+        """Truncate to the available accuracy or yield grouped (wrapper, order) pairs."""
         acc = min(self.order, order)
-        if self.b_left is None:
-            for k, v in self.dict_repr.items():
-                for pt, o in p.pe.expand_pf(v, order, True):
-                    yield WMWrapper(p, {k: pt}, None, acc, False), o
-            return
-        for b, d in self.dict_repr.items():
+        if with_order:
+            return ((w.with_order(acc, False), o) for o, w in self._parts(acc).items())
+        if acc == self.order and self._grouped and self._revision == self.processor.pe._revision:
+            return self
+        data = self._data if self._revision == self.processor.pe._revision else self.dict_repr
+        return WMWrapper(self.processor, data, self.b_left, acc)
+
+    def _parts(self, order):
+        """Group both multimode and single-mode keys by absolute order."""
+        groups = defaultdict(dict)
+        data = self.expand(order)._coeffs
+        for b, d in (data.items() if self.b_left is not None else [(None, data)]):
             for k, v in d.items():
-                for pt, o in p.pe.expand_pf(v, order, True):
-                    yield WMWrapper(p, {b: {k: pt}}, self.b_left, acc, False), o
+                for o, part in v.dict_repr.items():
+                    dest = groups[o] if b is None else groups[o].setdefault(b, {})
+                    dest[k] = part
+        return {o: WMWrapper(self.processor, d, self.b_left) for o, d in groups.items()}
 
     def eval_vacuum(self, vac_modes) -> 'WMWrapper':
         """
@@ -789,9 +821,9 @@ class WMWrapper:
             return {k: vs for k, v in ad.items() if (vs := pf_add(*v))}
 
         if self.b_left is None:
-            return WMWrapper(p, _adj_dict(self.dict_repr), None, self.order, False)
-        res = {Dagger(b): ad for b, d in self.dict_repr.items() if (ad := _adj_dict(d))}
-        return WMWrapper(p, res, (not self.b_left) if res else None, self.order, False)
+            return WMWrapper(p, _adj_dict(self._coeffs), None, self.order)
+        res = {Dagger(b): ad for b, d in self._coeffs.items() if (ad := _adj_dict(d))}
+        return WMWrapper(p, res, (not self.b_left) if res else None, self.order)
 
     def __add__(self, other) -> 'WMWrapper':
         other = WMWrapper.from_val(other, self.processor)
@@ -816,7 +848,7 @@ class WMWrapper:
         if not self or not other:
             return WMWrapper(self.processor, {}, None, self._zero_order(other))
         order, f1, f2 = self._prod_plan(other)
-        return f1._mul(f2, order).with_order(order, False)  # truncated in _mul
+        return f1._mul(f2, order)
 
     def _mul(self, other: 'WMWrapper', order=S.Infinity) -> 'WMWrapper':
         """Single-mode product of non-zero wrappers, truncated at `order` (S.Infinity: exact)."""
@@ -833,21 +865,20 @@ class WMWrapper:
                 self = self.flip()
         res_l = defaultdict(list)
         if self.b_left:
-            for (b1, d1), (b2, d2) in product(self.dict_repr.items(), other.dict_repr.items()):
+            for (b1, d1), (b2, d2) in product(self._coeffs.items(), other._coeffs.items()):
                 mid_dl = defaultdict(list)
                 p.d_mul(mid_dl, d1, d2, order=order)
                 for b, d in p.bd_swap(b1, _sum_dl(mid_dl), False).items():
                     for k, v in d.items():
                         res_l[k].append(v*(b*b2))
         else:
-            for (b1, d1), (b2, d2) in product(self.dict_repr.items(), other.dict_repr.items()):
+            for (b1, d1), (b2, d2) in product(self._coeffs.items(), other._coeffs.items()):
                 for k2, v2 in d2.items():
                     i, *exps = k2
                     for s, b, nes in p.bt_swap(b1, i, exps):
                         for k1, v1 in d1.items():
                             res_l[_t_mul(k1, _tdz(i, nes))].append(v1*s*b*v2*b2)
-        res = WMWrapper(p, _sum_dl(res_l), None)
-        return res if order is S.Infinity else res.expand(order)
+        return WMWrapper(p, _sum_dl(res_l), None, order)
 
     def __rmul__(self, other) -> 'WMWrapper':
         return WMWrapper.from_val(other, self.processor).__mul__(self)
@@ -858,11 +889,11 @@ class WMWrapper:
         if not self or not other:
             return WMWrapper(self.processor, {}, None, self._zero_order(other))
         order, f1, f2 = self._prod_plan(other)
-        return f1._matmul(f2, order).with_order(order, False)  # truncated in _matmul
+        return f1._matmul(f2, order)
 
     def _matmul(self, other: 'WMWrapper', order=S.Infinity) -> 'WMWrapper':
         """Multimode product of non-zero wrappers, truncated at `order` (S.Infinity: exact)."""
-        e1, e2 = self.dict_repr, other.dict_repr
+        e1, e2 = self._coeffs, other._coeffs
         p = self.processor
 
         is_f1 = self.b_left is not None
@@ -873,8 +904,8 @@ class WMWrapper:
             if self.parity == other.parity:
                 raise ValueError('Solution parity unbalanced')
             res_l = defaultdict(list)
-            e1 = (self.flip() if self.b_left else self).dict_repr
-            e2 = (other if other.b_left else other.flip()).dict_repr
+            e1 = (self.flip() if self.b_left else self)._coeffs
+            e2 = (other if other.b_left else other.flip())._coeffs
             for (b1, d1), (b2, d2) in product(e1.items(), e2.items()):
                 if b1 == Dagger(b2):
                     mn = MultimodeNum(b1.name, int(b1.is_annihilation))
@@ -883,7 +914,7 @@ class WMWrapper:
                     p.d_mul(res_l, d1, d2, b2.is_annihilation, order=order)
                 else:
                     p.d_mul(res_l, d1, d2, b1.is_annihilation, order=order)
-            return WMWrapper(p, _sum_dl(res_l), None)
+            return WMWrapper(p, _sum_dl(res_l), None, order)
 
         if is_f1:
             if self.b_left:
@@ -892,13 +923,13 @@ class WMWrapper:
                     p.d_mul(res_dl, d, e2, order=order)
                     if (res_b := _sum_dl(res_dl)):
                         result[b] = res_b
-                return WMWrapper(p, result, True)
+                return WMWrapper(p, result, True, order)
             res_dl = defaultdict(lambda: defaultdict(list))
             for b, d1 in e1.items():
                 for nb, p2_prime in p.bd_swap(b, e2, to_left=False).items():
                     p.d_mul(res_dl[nb], d1, p2_prime, order=order)
             result = {nb: rb for nb, dl in res_dl.items() if (rb := _sum_dl(dl))}
-            return WMWrapper(p, result, False)
+            return WMWrapper(p, result, False, order)
 
         if is_f2:
             if not other.b_left:
@@ -907,17 +938,17 @@ class WMWrapper:
                     p.d_mul(res_dl, e1, d, order=order)
                     if (res_b := _sum_dl(res_dl)):
                         result[b] = res_b
-                return WMWrapper(p, result, False)
+                return WMWrapper(p, result, False, order)
             res_dl = defaultdict(lambda: defaultdict(list))
             for b, d2 in e2.items():
                 for nb, p1_prime in p.bd_swap(b, e1, to_left=True).items():
                     p.d_mul(res_dl[nb], p1_prime, d2, order=order)
             result = {nb: rb for nb, dl in res_dl.items() if (rb := _sum_dl(dl))}
-            return WMWrapper(p, result, True)
+            return WMWrapper(p, result, True, order)
 
         res_dl = defaultdict(list)
         p.d_mul(res_dl, e1, e2, order=order)
-        return WMWrapper(p, _sum_dl(res_dl), None)
+        return WMWrapper(p, _sum_dl(res_dl), None, order)
 
     def __rmatmul__(self, other) -> 'WMWrapper':
         return WMWrapper.from_val(other, self.processor).__matmul__(self)
@@ -963,7 +994,9 @@ class WMWrapper:
                 return self
             if self.b_left is not None:
                 raise ValueError("Solution parity unbalanced")
-            if set(self.dict_repr.keys()) == {(None,)}:
+            if set(self._data) == {(None,)}:
+                if not self.is_exact:
+                    return WMWrapper(p, self._coeffs[(None,)] ** n_int)
                 v = self.dict_repr[(None,)]
                 try:
                     res = WMWrapper(p, {(None,): v ** n_int}, None)

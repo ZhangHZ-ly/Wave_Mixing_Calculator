@@ -28,16 +28,24 @@ TWMDualSolver(weak='p')
 |---|---|
 | `get_sol(target, order)` | List of the `PF` terms of orders $-1, \dots,$ `order` of mode `target` (`0`/`'p'`, `1`/`'s'`, `2`/`'i'`); their coefficients are `EllipticTail`s of `alg`. Computed recursively and cached. |
 | `sol_pf(target, order)` | The solution accurate up to `order` as one `PF`. It can be multiplied with other `PF`s and truncated with `pe.expand_pf`. |
+| `sol_opf(target, order)` | The same solution as an [OPF](pattern_perturb.md#opf---pattern-forms-grouped-by-order), with one PF per order and automatic accuracy propagation. |
 | `sol_expr(target, order, explicit=True)` | SymPy expression accurate up to `order`. `explicit=True`: in number operators and $t$ (Jacobi functions of operator arguments); `explicit=False`: with the symbols `u`, `m`, `λ`, `n`, `sn`, `cn`, `dn`, `E`. |
 | `apply(target, order, fock, chi_t)` | Numerical action on $\lvert n_0, n_1, n_2\rangle$ at $\chi t$ = `chi_t`; returns `{(n_0, n_1, n_2): amplitude}`. |
 | `symbols()` | Expressions of $L_X, L_Y, m, n, u$ in number operators. |
-| `residual(target, A, cap)` | Residual of the closed equation (in $u$ units) of a `PF` `A`, expanded up to order `cap`. |
+| `residual(target, A, cap)` | Residual in $u$ units of a PF or OPF through `cap`, limited by the accuracy of the input. |
+| `pe.clear_cache()` | Clear the expansion, product and shift caches while retaining solved orders. |
 | `expansion` | `EllipticExpansion` groups terms by operator key and truncates each coefficient to the required order. |
 | `alg`, `pe` | The coefficient functions and an alias for `expansion`. The latter also supports the `PE` methods for mixed expressions. |
 
+The recursion sets the unknown correction at order $k$ to zero. The known terms have no second derivative at that order, so only order $k-2$ of the right-hand side before multiplication by $\lambda^2$ is needed. The expander reuses ordered PF products and extends shifted coefficient series as the cutoff increases.
+
 ```python
->>> P = s.sol_pf('s', 1)
->>> n_s = s.expansion.truncate(P.adjoint() * P, 0)   # N_s(t) up to order 0, as a PF
+>>> from cas_qwm import TWMDualSolver
+>>> s = TWMDualSolver('p')
+>>> A = s.sol_opf('s', 1)
+>>> n_s = A.adjoint_mul(A)
+>>> n_s.order
+0
 ```
 
 ```python
@@ -130,7 +138,9 @@ EllipticAlgebra(nops, lx, ly, ln, eps=1)
 | `to_expr(f, chi_t=None, *, jacobi_args=None)` | Use `chi_t` for physical variables or `jacobi_args=(u, m)` for Jacobi functions that can be differentiated with respect to either argument. Omit both for compact symbols. |
 | `evaluator(nvals, chi_t)` | Function giving the numerical value of an LSeries at given numbers of quanta. |
 
-For a pattern key of order $b$, `solver.expansion.truncate(P, k)` keeps coefficient powers through $k-b$. `solver.expansion.by_order(P, k)` returns the same contributions grouped by total order. The shift is computed by repeatedly differentiating along the change in $(L_X,L_Y)$ at fixed time. Each derivative raises the power of $\lambda$ by two. The module also provides the LSeries operations `ls_add`, `ls_mul` (truncated), `ls_scale` and `ls_map`.
+For a pattern key of order $b$, `solver.expansion.truncate(P, k)` keeps coefficient powers through $k-b$. `solver.expansion.by_order(P, k)` returns the same contributions grouped by total order. The shift is computed by repeatedly differentiating along the change in $(L_X,L_Y)$ at fixed time. Each derivative raises the power of $\lambda$ by two.
+
+The module also provides the LSeries operations `ls_add`, `ls_mul` (truncated), `ls_scale` and `ls_map`.
 
 ```python
 >>> from cas_qwm import PF, a_s

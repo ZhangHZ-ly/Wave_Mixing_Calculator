@@ -2,6 +2,7 @@
 moments they give for Fock and coherent drives."""
 import os
 import pickle
+from tempfile import NamedTemporaryFile
 from fractions import Fraction as Fr
 from functools import lru_cache
 from math import ceil, factorial, prod
@@ -137,17 +138,38 @@ def _fit(eps, n_m, L, observable='n1'):
     return {'poly': poly, 'explicit': explicit}
 
 
+def _load(path):
+    try:
+        with path.open('rb') as f:
+            return pickle.load(f)
+    except (OSError, EOFError, pickle.UnpicklingError):
+        return None
+
+
+def _save(path, value):
+    # Publish a complete file even when multiple workers compute the same entry.
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            tmp = Path(f.name)
+            pickle.dump(value, f)
+        tmp.replace(path)
+    except OSError:
+        pass  # A cache write is optional, e.g. a Windows reader holds the file.
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
 def _cached_fit(eps, n_m, L, observable='n1'):
     name = f'v{_VERSION}_{observable}_eps{eps.numerator}_{eps.denominator}_m{n_m}_L{L}.pkl'
     d = _cache['dir']
-    if d is not None and (d / name).exists():
-        with open(d / name, 'rb') as f:
-            return pickle.load(f)
+    if d is not None and (cached := _load(d / name)) is not None:
+        return cached
     out = _fit(eps, n_m, L, observable)
     if d is not None:
-        d.mkdir(parents=True, exist_ok=True)
-        with open(d / name, 'wb') as f:
-            pickle.dump(out, f)
+        _save(d / name, out)
     return out
 
 
@@ -248,16 +270,13 @@ def exact_series(J, n_m=1, loss=0, observable='n1') -> list:
     tag = f'v{_VERSION}_series_{observable}_eps{eps.numerator}_{eps.denominator}_m{n_m}_J'
     if d is not None and d.exists():
         for f in d.glob(tag + '*.pkl'):
-            if int(f.stem[len(tag):]) >= J:
-                with open(f, 'rb') as fh:
-                    _series[key] = pickle.load(fh)
-                return _series[key][:J + 1]
+            if int(f.stem[len(tag):]) >= J and (cached := _load(f)) is not None:
+                _series[key] = cached
+                return cached[:J + 1]
     out = moment_series(eps, J, J, n_m, _cache['workers'], observable)
     _series[key] = out
     if d is not None:
-        d.mkdir(parents=True, exist_ok=True)
-        with open(d / f'{tag}{J}.pkl', 'wb') as fh:
-            pickle.dump(out, fh)
+        _save(d / f'{tag}{J}.pkl', out)
     return out
 
 

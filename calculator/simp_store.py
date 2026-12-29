@@ -15,12 +15,14 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
+import cas_qwm
 import sympy
 from sympy.core.symbol import Dummy
+from cas_qwm.jacobi import EllipticTail
 
 __all__ = ['SimpStore', 'fingerprint']
 
-_CAS_QWM = Path(__file__).resolve().parent.parent / 'cas_qwm'
+_CAS_QWM = Path(cas_qwm.__file__).resolve().parent
 
 
 def fingerprint() -> str:
@@ -82,7 +84,8 @@ class SimpStore:
             db.execute('VACUUM')
 
     def _shared(self, expr) -> bool:
-        return all(d in self._fixed for d in expr.atoms(Dummy))
+        # EllipticTail IDs refer to a process-local coefficient registry.
+        return not expr.has(EllipticTail) and all(d in self._fixed for d in expr.atoms(Dummy))
 
     def get(self, expr):
         if not self._shared(expr):

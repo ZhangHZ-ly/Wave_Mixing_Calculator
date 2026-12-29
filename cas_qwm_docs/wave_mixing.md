@@ -83,6 +83,10 @@ WMWrapper.from_val(val, processor)
 
 Container of multimode wave-mixing expressions: the solver outputs are `WMWrapper`s, and further expressions are built from them and from the input operators `processor.init_ops` with the operations below.
 
+Finite-order arithmetic stores an [OPF](pattern_perturb.md#opf---pattern-forms-grouped-by-order) at each multimode key. The wrapper handles the weak-field and multimode swaps, which preserve perturbative order. OPF handles the ordered products, including corrections from shifts of the strong number operator. Exact inputs stay in PF until a finite cutoff is known. The public `dict_repr` supplies summed PFs for serialization and evaluation.
+
+`WMProcessor.expand_func_d` and `PE.expand_func_pf` share Taylor expansion and derivative caching. The wrapper groups the result by absolute order for `expand(..., with_order=True)` and for cascaded evolution.
+
 Each wrapper records the order up to which it is accurate (`order`; $+\infty$ for an exact expression). A product of factors with leading orders $l_1, l_2$ and accuracy orders $o_1, o_2$ is accurate to $l_1 + l_2 + \min(o_1 - l_1,\, o_2 - l_2)$, a sum to the lowest order of its terms; terms beyond that order are dropped automatically.
 
 | Member | Description |
@@ -95,7 +99,7 @@ Each wrapper records the order up to which it is accurate (`order`; $+\infty$ fo
 | `expr` | Conversion to a SymPy expression. |
 | `order`, `lo` | Accuracy order ($+\infty$ if exact) and leading order ($+\infty$ if zero). |
 | `with_order(order, truncate=True)` | Copy with another accuracy order, truncated there when the order is lowered. |
-| `expand(order, with_order=False)` | Truncate / expand to a perturbative order; with `with_order=True`, yields `(term, order)` pairs. |
+| `expand(order, with_order=False)` | Truncate / expand to a perturbative order; with `with_order=True`, yields one `(WMWrapper, order)` pair per nonzero order. |
 | `eval_vacuum(vac_modes)` | (Partial) expectation value with the given weak modes (`'a_1'`, `'a_2'`, …) in vacuum. |
 | `eval_coherent(order=0)` | Expectation value with the driving field in a coherent state $\lvert \alpha\rangle$ (`alpha_0` or `alpha_2`), up to `order` but not beyond the accuracy order of the wrapper: the coherent average adds corrections of higher orders, which an inexact wrapper does not determine (e.g. $\hat N_0$ from `get_sol(2)` is accurate to order $1$). |
 | `seeded_separate(mode=1, vac_c=True, observed=False)` | (Partial) expectation value with one separate weak mode in the coherent state $\lvert \beta_j\rangle$ (the global symbol `beta_j`, $j$ the mode index). `mode`: the seeded mode (down-conversion: `1` the signal, `0` a degenerate mode; state transfer: `1` the signal, `0` the pump; FWM: the signal). `vac_c`: its partner in vacuum, otherwise in its own coherent state. `observed=True`: the single-mode operators of the expression are the seeded mode. The rest of each multimode sum keeps $n_m$ modes. |
