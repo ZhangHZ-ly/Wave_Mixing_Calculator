@@ -106,7 +106,6 @@ Further types are added to one of these kind by `register` — see the class met
 |---|---|
 | `update(orders, clear=False, keep_cache=False)` | Add / change orders of symbols or modes (an order of 0 removes the entry); `clear=True` first drops all previous assumptions. Registered types are kept. A change clears the caches; with `keep_cache=True`, new entries do not (for objects not expanded yet). The `assumptions` dict is replaced rather than changed, so one `PE` can serve several threads. |
 | `register(type, category, ...)` | Teach the expander the order rule of a new expression kind (`'c'` constant, `'s'` symbol, `'p'` pattern). |
-| `register_algebra(alg, cancel=False)` | Hand the expressions recognized by a coefficient algebra over to it (see below); `cancel=True` removes it. The algebras are kept in a set. |
 | `expand_expr(expr, n)` | Generator of `(term, order)` pairs up to order `n` (kept per `(expr, n)` until the orders change). |
 | `leading_order(expr)` | `(leading_term, order)`. |
 | `expand_pf(pf, n, with_order=False)` | Expansion of a `PF` object up to order `n`. |
@@ -142,8 +141,6 @@ eta*BP(a; 2)
 >>> pe.leading_order(x**2*sin(y) + x**3)
 (x**2*sin(y), 2)
 ```
-
-Some coefficients are better expanded in their own canonical representation than as SymPy expressions, by a registered coefficient algebra. It provides `match(expr) -> bool`, `leading_order(expr) -> (term, order)` and `expand(expr, n) -> iterable of (term, order)`. `leading_order`, `expand_expr` and therefore `lo_pf` / `expand_pf` hand every matching expression to it. The orders stay entirely in the expansion step: `NumShift` and the `PF` products shift the number operators exactly, and the algebra expands the shifted coefficients when `PE` truncates them. `EllipticAlgebra` ([`cas_qwm.jacobi.elliptic_algebra`](other_models.md#elliptic-pf-coefficients--cas_qwmjacobielliptic_algebra)) is such an algebra; `TWMDualSolver` uses it for its elliptic coefficients.
 
 ## `perturb_rec`
 

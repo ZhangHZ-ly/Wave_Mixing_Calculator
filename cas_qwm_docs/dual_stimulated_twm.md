@@ -1,6 +1,6 @@
 # Two strong inputs: conservation laws and the higher-order recursion
 
-The derivation behind `TWMDualSolver` (`cas_qwm/twm_dual_stimulated.py`; API in the "Two strong inputs" section of [other_models.md](other_models.md)): single-mode three-wave mixing with two strong inputs and one weak one, solved to any order by a recursion built from the conservation laws. Notation: $H' = a_s a_i a_p^\dagger + a_s^\dagger a_i^\dagger a_p$, $\dot a = i\chi[H', a]$; in the code, $a_p = a_0$, $a_s = a_1$, $a_i = a_2$.
+The derivation behind `TWMDualSolver` (`cas_qwm/twm_dual_stimulated.py`; API in the "Two strong inputs" section of [other_models.md](other_models.md)): single-mode three-wave mixing with two strong inputs and one weak one, solved recursively using the conservation laws. Notation: $H' = a_s a_i a_p^\dagger + a_s^\dagger a_i^\dagger a_p$, $\dot a = i\chi[H', a]$; in the code, $a_p = a_0$, $a_s = a_1$, $a_i = a_2$.
 
 ---
 
@@ -39,27 +39,39 @@ $$\ddot a_s = \chi^2(N_p - N_i)(t)\,a_s(t),\qquad \ddot a_p = -\chi^2(N_s + N_i 
 
 Substituting $N_p(t) = M_s - a_s^\dagger(t)a_s(t)$, $N_i(t) = M_i - N_p(t)$, etc., gives one closed equation per field:
 
-$$\ddot a_s = \chi^2[(2M_s - M_i)\,a_s - 2a_s^\dagger a_s a_s](t),\quad \ddot a_i = \chi^2[(2M_i - M_s)\,a_i - 2a_i^\dagger a_i a_i](t),\quad \ddot a_p = \chi^2[-(M_s + M_i + 1)\,a_p + 2a_p^\dagger a_p a_p](t).$$
+$$\begin{align*}
+\ddot a_s &= \chi^2[(2M_s - M_i)\,a_s - 2a_s^\dagger a_s a_s](t),\\
+\ddot a_i &= \chi^2[(2M_i - M_s)\,a_i - 2a_i^\dagger a_i a_i](t),\\
+\ddot a_p &= \chi^2[-(M_s + M_i + 1)\,a_p + 2a_p^\dagger a_p a_p](t).
+\end{align*}$$
 
-Here $M_{s,i}$ are the conserved operators, placed on the left; these equations are equivalent to energy conservation together with Manley–Rowe. Expanding them by orders gives a **triangular recursion**: order $k$ obeys the variational equation of the classical Jacobi solution, with a source equal to the order-$k$ residual of the lower orders. Products are evaluated exactly in pattern form, so the quantum (commutator) corrections enter automatically from relative order 2 on. The backward equation remains a consistency check.
+Here $M_s,M_i$ are conserved and multiply the field from the left. Use the dimensionless time $u=\chi t\sqrt{L_Y}$ and write the leading solution as $A=T F(u)$, where $T$ is its operator monomial.
 
-**Structure of the variational equation.** Write $\delta = \sum_K g_K K$ over pattern keys $K$. The term $a_0^2\delta^*$ pairs $K$ with $K' = T^2K^\dagger$, where $T$ is the leading tail. The combinations $P, Q = g_K \pm r\,g_{K'}^*$ decouple into Lamé equations $y'' = (n(n+1)m\,\mathrm{sn}^2 - h)y$:
+**Structure of the variational equation.** Suppose we know all terms below order $k$. Substituting their sum into the field equation gives a known residual. Its negative at order $k$ is the source $S_k$. The unknown correction $X_k$ enters **linearly**. In the cubic term only
 
-| field (weak pump) | $P$ | $Q$ |
-|---|---|---|
-| $a_s$ (cn) | $n=2$, $h = 1+4m$ (solution $\mathrm{sn}\,\mathrm{dn}$) | $n=1$, $h=1$ (solution $\mathrm{cn}$) |
-| $a_i$ (dn) | $n=2$, $h = 4+m$ ($\mathrm{sn}\,\mathrm{cn}$) | $n=1$, $h=m$ ($\mathrm{dn}$) |
-| $a_p$ (sn) | $n=1$, $h = 1+m$ ($\mathrm{sn}$) | $n=2$, $h=1+m$ ($\mathrm{cn}\,\mathrm{dn}$) |
+$$X_k^\dagger A A + A^\dagger X_k A + A^\dagger A X_k$$
 
-The second solutions are polynomials in $u$ and $E(u)$ with elliptic coefficients; they are tabulated in closed form. One subtlety: the weak number is $O(1)$. The conjugate partner therefore enters with an *exact* shift, $(K g)^\dagger = K^\dagger g^*(N + e(K))$, so that $g_{K'}^*$ must be taken at $n - e_w(K)$. This shift is invisible at first order but essential from relative order 3.
+contributes at this order. A second correction in the same product would raise the order.
 
-In the implementation the pairing is the antilinear involution $J[X] = T^2X^\dagger/N_T$ (leading normalization; $\nu(K)\nu(K') = N_T^2$ at leading order, so $J^2 = 1$), evaluated as a `PF` product. The exact shift then comes from `NumShift` automatically. $P = g + J[g]$ and $Q = g - J[g]$ are solved once per pair at a representative key, and $g_{K'} = J[(P - Q)_K/2]$.
+Write $X_k=\sum_K K g_K(u)$ in pattern form and match the coefficient of each operator key $K$ on both sides. The first product above couples $K$ to just one other key, the normally ordered key of $T^2K^\dagger$. The other products preserve $K$. Thus each pair (or a single self-paired key) gives an independent linear initial-value problem. Normal ordering also shifts the arguments of the coefficients, including the weak occupation, which must be shifted exactly.
 
-**Function class.** The particular solutions only need integrals of elliptic polynomials of the symmetric family $\{\mathrm{sn}^{2k}, \mathrm{sn}^{2k+1}\mathrm{cn}\,\mathrm{dn}\}$, times powers of $u$ and $E$. These reduce to $u$, $E$ and elliptic polynomials. In all cases computed (all fields, weak pump/signal/idler, up to relative order 4) every coefficient lies in $\mathbb Q(m)[n, u, E(u), \mathrm{sn}, \mathrm{cn}, \mathrm{dn}]$. The polynomial dependence on $u$ and $E$ (secular terms) reflects the amplitude-dependent period of the exact solution. This is consistent with the classical general solution, whose derivatives with respect to the modulus stay in this ring (see the closed-form $\partial_m$ formulas in `cas_qwm.jacobi`). The whole recursion is therefore analytic, in the spirit of `dsolve_pm`:
-- the six Lamé pairs $(y_1, y_2)$ are explicit formulas, listed in the API documentation;
-- the particular solution $y_2\int_0^u y_1 S - y_1\int_0^u y_2 S$ is integrated by recursion, using $\int\mathrm{sn}^{2k+2} = [\mathrm{sn}^{2k-1}\mathrm{cn}\,\mathrm{dn} - (2k-1)\int\mathrm{sn}^{2k-2} + 2k(1+m)\int\mathrm{sn}^{2k}]/((2k+1)m)$ and integration by parts in $u$ and $E$.
+With $N_T$ the leading part of $T^\dagger T$, define $J[X]=T^2X^\dagger/N_T$. At the required order $J^2=1$, and the equations have the form
 
-A term whose integral is not an elliptic polynomial, such as $\int E\,du = \log\theta_4 + \dots$, would raise an error. Such a term did appear before the weak-number shift above was taken into account, which makes it a useful consistency check.
+$$X_k''=V X_k+W J[X_k]+S_k.$$
+
+The functions $V,W$ are real. Applying $J$ and taking the sum and difference gives potentials $V\pm W$ and sources $S_k\pm J[S_k]$. Each coefficient of $X_k\pm J[X_k]$ now satisfies a scalar Lamé equation
+
+$$y''-[\nu(\nu+1)m\,s^2-h]y=S,\qquad \nu=1,2.$$
+
+**Solving the scalar equations.** Put $s=\mathrm{sn}(u\mid m)$, $c=\mathrm{cn}(u\mid m)$, $d=\mathrm{dn}(u\mid m)$ and $E(u)=\int_0^u d(v)^2\,dv$. The identities
+
+$$s'=cd,\quad c'=-sd,\quad d'=-msc,\quad E'=d^2,\qquad c^2=1-s^2,\quad d^2=1-ms^2$$
+
+give, for example, $c''=(2ms^2-1)c$. The six potentials encountered here have explicit pairs of solutions in these functions and $u$. With $y_1,y_2$ normalized to initial data $(1,0)$ and $(0,1)$, the correction follows by variation of constants:
+
+$$y(u)=y(0)y_1(u)+y'(0)y_2(u)+\int_0^u [y_2(u)y_1(v)-y_1(u)y_2(v)]S(v)\,dv.$$
+
+For the sources checked through relative order four, powers of $s$ reduce by recurrence and factors of $u,E$ by integration by parts. The solver reports an obstruction if a remaining integral needs another function. Once each pair is solved, adding the two components and dividing by two gives $X_k$, ready for the next order.
 
 **Numerical check** against the exact Heisenberg operator, computed in the conserved blocks $(M_s, M_i)$ where $H'$ is tridiagonal (`exact_fock_apply`); error for a weak pump, $a_s$, $u = 3$, $n_p = 2$, $(N_s, N_i) = (N/2, N)$:
 
@@ -76,4 +88,4 @@ Each order gains $N^{-1/2}$. The same holds for every field and every choice of 
 
 In the rotating frame, $K = \chi H' - \Delta k N_p$ replaces $H'$ as the conserved energy. The closed equations hold for $b = e^{\mp i\Delta k t/2}a$, with $2M_s - M_i \to 2M_s - M_i - (\Delta k/2\chi)^2$ and an extra initial velocity $\mp i(\Delta k/2)a(0)$. Treating $\Delta k/\chi$ as order 0 fits the recursion, and was checked numerically. But it only covers $|\Delta k| \ll \chi\sqrt L$, where the mismatch is a small perturbation, so it was not kept.
 
-The physically relevant regime is $\Delta k \sim \chi\sqrt L$, where the leading orbit itself changes. Following Armstrong et al. (Phys. Rev. 127, 1918, Secs. V–VI), the intensity is still a Jacobi function: $u(t) = u_2\,\mathrm{sn}^2(\chi t\sqrt{u_3}\,|\,u_2/u_3)$, with $u_{2,3}$ the roots of $4\chi^2(m_s - u)(m_i - u) = \Delta k^2 u$. The field phase, however, becomes an incomplete elliptic integral of the third kind, $\Pi$. Including the mismatch fully would therefore require adding $\Pi$ (and its parameter derivatives) to the ring.
+The physically relevant regime is $\Delta k \sim \chi\sqrt L$, where the leading orbit itself changes. Following Armstrong et al. (Phys. Rev. 127, 1918, Secs. V–VI), the intensity is still a Jacobi function: $u(t) = u_2\,\mathrm{sn}^2(\chi t\sqrt{u_3}\,|\,u_2/u_3)$, with $u_{2,3}$ the roots of $4\chi^2(m_s - u)(m_i - u) = \Delta k^2 u$. The field phase, however, becomes an incomplete elliptic integral of the third kind, $\Pi$. A full treatment of mismatch would therefore also require $\Pi$ and its parameter derivatives.

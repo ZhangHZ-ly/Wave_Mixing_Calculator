@@ -8,7 +8,7 @@ Single-mode three-wave mixing $H = \hbar\chi(a_1 a_2 a_0^\dagger + a_1^\dagger a
 
 ### Method
 
-The strong fields are of order $-1$, the weak one of order $0$, and $\chi$ of order $1$. The leading order (order $-1$) is the classical solution in Jacobi elliptic functions; the quantum corrections are added order by order. Each correction is found in closed form: its coefficients are polynomials in $u$, Jacobi's epsilon function $E(u)$ and $\mathrm{sn}, \mathrm{cn}, \mathrm{dn}(u|m)$ with coefficients rational in $m$ (the elliptic-polynomial ring of `cas_qwm.jacobi.dsolve_lame`), so no numerical step is involved. The variables are the weak photon number $n = \hat N_w$ and two conserved strong quantities $L_X, L_Y$:
+The strong fields are of order $-1$, the weak one of order $0$, and $\chi$ of order $1$. The leading order (order $-1$) is the classical solution in Jacobi elliptic functions; the quantum corrections are added order by order. Each correction is found in closed form: its coefficients are polynomials in $u$, Jacobi's epsilon function $E(u)$ and $\mathrm{sn}, \mathrm{cn}, \mathrm{dn}(u|m)$ with coefficients rational in $m$, so no numerical step is involved. The variables are the weak photon number $n = \hat N_w$ and two conserved strong quantities $L_X, L_Y$:
 
 | `weak` | $L_X$ | $L_Y$ | parameter $m$ | strong fields at leading order |
 |---|---|---|---|---|
@@ -32,11 +32,12 @@ TWMDualSolver(weak='p')
 | `apply(target, order, fock, chi_t)` | Numerical action on $\lvert n_0, n_1, n_2\rangle$ at $\chi t$ = `chi_t`; returns `{(n_0, n_1, n_2): amplitude}`. |
 | `symbols()` | Expressions of $L_X, L_Y, m, n, u$ in number operators. |
 | `residual(target, A, cap)` | Residual of the closed equation (in $u$ units) of a `PF` `A`, expanded up to order `cap`. |
-| `alg`, `pe` | The `EllipticAlgebra` of the coefficients, and the `PE` instance (strong modes of order $-1$, `alg` registered) that counts and truncates the orders. |
+| `expansion` | `EllipticExpansion` groups terms by operator key and truncates each coefficient to the required order. |
+| `alg`, `pe` | The coefficient functions and an alias for `expansion`. The latter also supports the `PE` methods for mixed expressions. |
 
 ```python
 >>> P = s.sol_pf('s', 1)
->>> n_s = s.pe.expand_pf(P.adjoint() * P, 0)   # N_s(t) up to order 0, as a PF
+>>> n_s = s.expansion.truncate(P.adjoint() * P, 0)   # N_s(t) up to order 0, as a PF
 ```
 
 ```python
@@ -88,17 +89,17 @@ All nine (weak mode, target) combinations were checked up to order $2$ (weak pum
 2.94782630151328
 ```
 
-### Elliptic-polynomial algebra — `cas_qwm.jacobi.dsolve_lame`
+### Elliptic functions and the Lamé equation — `cas_qwm.jacobi.dsolve_lame`
 
-The ring algebra behind `TWMDualSolver`, independent of the operator layer. Its elements are SymPy `PolyElement`s of the ring `R` $= \mathbb Q(m)[n, u, E, s, c, d, j]$ ($s, c, d = \mathrm{sn}, \mathrm{cn}, \mathrm{dn}(u|m)$, $j^2 = -1$), kept reduced modulo $c^2 = 1 - s^2$, $d^2 = 1 - m s^2$.
+Write $s=\mathrm{sn}(u\mid m)$, $c=\mathrm{cn}(u\mid m)$, $d=\mathrm{dn}(u\mid m)$ and $E(u)=\int_0^u d(v)^2\,dv$. The solver collects like terms after substituting $c^2=1-s^2$ and $d^2=1-ms^2$. For example, $s'=cd$ gives $(s')^2=1-(1+m)s^2+ms^4$. This representation lets the solver compare coefficients directly.
 
 | Name | Description |
 |---|---|
-| `m`, `R`, `M` | The parameter symbol, the ring (generators `R.gens` = $n, u, E, s, c, d, j$; `R.one`, `R.zero`) and $m$ as a coefficient. |
-| `red(f)`, `mul(f, g)` | Reduction of $c^2, d^2, j^2$; reduced product. |
+| `m`, `R`, `M` | The parameter symbol, the polynomial representation used for collecting terms, and the coefficient corresponding to $m$. |
+| `red(f)`, `mul(f, g)` | Collect like terms after applying the Jacobi identities, or multiply and collect in one step. |
 | `diff_u(f)`, `diff_m(f)`, `diff_um(f, a, b)` | $\partial_u$, $\partial_m$, and the cached $\partial_u^a\partial_m^b$. |
-| `conj(f)`, `at0(f)`, `key(f)` | Complex conjugate ($j \to -j$), value at $u = 0$, hashable key. |
-| `antideriv(f)`, `integrate0(f)` | Antiderivative in $u$ and $\int_0^u$, by the recurrence of $\int\mathrm{sn}^{2k}$ and integration by parts; `ObstructionError` if it leaves the ring (e.g. $\int E\,du$). |
+| `conj(f)`, `at0(f)`, `key(f)` | Complex conjugate, value at $u = 0$, hashable key. |
+| `antideriv(f)`, `integrate0(f)` | Antiderivative in $u$ and $\int_0^u$, by the recurrence of $\int\mathrm{sn}^{2k}$ and integration by parts; `ObstructionError` if the recurrence cannot express the integral in these functions (e.g. $\int E\,du$). |
 | `LAME`, `lame(V)` | Closed-form fundamental solutions of the Lamé equations $y'' = V y$ that occur, keyed by $(\nu, h)$; lookup by the potential $V = \nu(\nu+1)m s^2 - h$. |
 | `solve_lame(V, S, y0, dy0)` | Solution of $y'' - V y = S$, $y(0) = y_0$, $y'(0) = y'_0$, by variation of constants. |
 | `evaluate(f, m, values)` | Numerical value at the parameter `m` and the generator values $(n, u, E, s, c, d, j)$ (e.g. mpmath numbers). |
@@ -113,7 +114,7 @@ E**2*c/(2*m**2 - 2*m) + E*c*u/m - E*d*s/(m**2 - m) + c*s**2/(2*m - 2) + c*u**2*(
 
 ### Elliptic PF coefficients — `cas_qwm.jacobi.elliptic_algebra`
 
-Functions of three number operators $(N_1, N_2, N_3)$ in the variables of the ring: $L_X = \sum_k x_k N_k$, $L_Y = \sum_k y_k N_k$, $n = \sum_k z_k N_k$, with $m = \varepsilon L_X/L_Y$, $\lambda = L_Y^{-1/2}$ and $u = \chi t\sqrt{L_Y}$. Such a function is an **LSeries** `{p: f_p}` $= \sum_p \lambda^p f_p(u, m, n)$ with $f_p$ in the ring of `dsolve_lame`.
+Functions of three number operators $(N_1, N_2, N_3)$ in the variables $L_X = \sum_k x_k N_k$, $L_Y = \sum_k y_k N_k$, $n = \sum_k z_k N_k$, with $m = \varepsilon L_X/L_Y$, $\lambda = L_Y^{-1/2}$ and $u = \chi t\sqrt{L_Y}$. Such a function is an **LSeries** `{p: f_p}` $= \sum_p \lambda^p f_p(u, m, n)$ with $f_p$ expressed in the functions above.
 
 ```python
 EllipticAlgebra(nops, lx, ly, ln, eps=1)
@@ -123,28 +124,32 @@ EllipticAlgebra(nops, lx, ly, ln, eps=1)
 |---|---|
 | `N` | The number operators `nops` as LSeries. |
 | `tail(f)` | The `PF` coefficient of an LSeries: `EllipticTail(id, N_1, N_2, N_3)`, a SymPy function of the number operators. `NumShift` (and therefore every `PF` product) shifts its arguments exactly, e.g. to `F3(N_0, -1 + N_1, N_2)`; its adjoint conjugates the series. |
-| `match`, `leading_order`, `expand` | The `PE` coefficient-algebra interface (see `PE`): polynomials in `nops` and the tails of this algebra are expanded here. A shifted tail is expanded exactly in $n$ and as a Taylor series in $\lambda^2$ on $(u, m, \lambda)$, using the closed-form derivatives of the Jacobi functions. |
 | `to_ls(expr, maxp)` | LSeries of such a polynomial, truncated at $\lambda^{\text{maxp}}$. |
 | `shift(f, dN, maxp)` | $f(N + \Delta N)$, truncated at $\lambda^{\text{maxp}}$. |
 | `symbols(chi_t=None)` | $L_X, L_Y, m, n$ (and $u$) in the number operators. |
-| `to_expr(f, chi_t=None)` | SymPy expression of an LSeries: in number operators and Jacobi functions if `chi_t` is given, otherwise in the symbols `λ`, `m`, `n`, `u`, `sn`, `cn`, `dn`, `E`. |
+| `to_expr(f, chi_t=None, *, jacobi_args=None)` | Use `chi_t` for physical variables or `jacobi_args=(u, m)` for Jacobi functions that can be differentiated with respect to either argument. Omit both for compact symbols. |
 | `evaluator(nvals, chi_t)` | Function giving the numerical value of an LSeries at given numbers of quanta. |
 
-The module also provides the LSeries operations `ls_add`, `ls_mul` (truncated), `ls_scale` and `ls_map`.
+For a pattern key of order $b$, `solver.expansion.truncate(P, k)` keeps coefficient powers through $k-b$. `solver.expansion.by_order(P, k)` returns the same contributions grouped by total order. The shift is computed by repeatedly differentiating along the change in $(L_X,L_Y)$ at fixed time. Each derivative raises the power of $\lambda$ by two. The module also provides the LSeries operations `ls_add`, `ls_mul` (truncated), `ls_scale` and `ls_map`.
 
 ```python
->>> from cas_qwm import PE, PF, a_s
+>>> from cas_qwm import PF, a_s
 >>> from cas_qwm.op_pattern import BosonNum
 >>> from cas_qwm.jacobi.dsolve_lame import R
->>> from cas_qwm.jacobi.elliptic_algebra import EllipticAlgebra
+>>> from cas_qwm.jacobi import EllipticAlgebra, EllipticExpansion
 >>> n, u, E, s, c, d, j = R.gens
 >>> nops = [BosonNum(x) for x in ('a_0', 'a_1', 'a_2')]
 >>> alg = EllipticAlgebra(nops, (1, 1, 0), (1, 0, 1), (1, 0, 0))   # weak pump
->>> pe = PE({'a_1': -1, 'a_2': -1}); pe.register_algebra(alg)
+>>> from sympy import symbols, diff
+>>> u0, m0 = symbols("u0 m0")
+>>> f = alg.to_expr({0: c}, jacobi_args=(u0, m0))
+>>> diff(f, u0)
+-jacobi_dn(u0, m0)*jacobi_sn(u0, m0)
+>>> expansion = EllipticExpansion(alg, {'a_1': -1, 'a_2': -1})
 >>> A = PF({k: alg.tail({0: c}) for k in PF.from_val(a_s).table})  # a_1 cn(u|m)
 >>> (A * A).table                                                  # exact shift (ids vary)
 {((BP(a_1; 2),), ()): F0(N_(a_0), -1 + N_(a_1), N_(a_2))*F0(N_(a_0), N_(a_1), N_(a_2))}
->>> (t,) = pe.expand_pf(A * A, 0).table.values()                    # expanded up to order 0
+>>> (t,) = expansion.truncate(A * A, 0).table.values()              # expanded up to order 0
 >>> alg.to_expr(alg.to_ls(t, 2))
 -sn**2 + λ**2*(E*cn*dn*sn/(2*m**2 - 2*m) + cn*dn*sn*u/(2*m) + sn**4/(2*m - 2) - sn**2/(2*m - 2)) + 1
 ```

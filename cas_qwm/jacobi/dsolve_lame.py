@@ -1,17 +1,11 @@
 """
-Elliptic-polynomial algebra and closed-form Lamé solver.
+Jacobi functions and the closed-form Lamé solver.
 
-The ring R = Q(m)[n, u, E, s, c, d, j] with the relations c² = 1 - s², d² = 1 - m s², j² = -1, where
-s, c, d = sn, cn, dn(u|m), E = E(u|m) is Jacobi's epsilon function, u the elliptic argument, n a
-parameter (e.g. a number operator) and j the imaginary unit. The ring is closed under ∂/∂u and
-∂/∂m (closed-form m-derivatives of the Jacobi functions, see jacobi.py).
-
-Like dsolve_pm for the hyperbolic case, everything is analytic and recursive:
-- integration in u: ∫ sn^(2k) by its recurrence, everything else by parts; an antiderivative
-  outside R (e.g. ∫E du) raises ObstructionError;
-- the Lamé equations y'' = (ν(ν+1) m sn² - h) y of degree 1 and 2 that occur in three-wave mixing
-  have tabulated closed-form fundamental solutions (LAME), and y'' - V y = S is solved by
-  variation of constants (solve_lame).
+Collect products using cn² = 1 - sn² and dn² = 1 - m sn². The derivatives of sn, cn, dn
+and Jacobi's epsilon E are explicit in both arguments. For each source, solve_lame uses
+the tabulated fundamental solutions and variation of constants. Integration reuses the
+cached recurrence for even powers of sn and integrates factors of u and E by parts.
+An unsupported integral (e.g. ∫E du) raises ObstructionError.
 """
 from __future__ import annotations
 from functools import lru_cache
@@ -39,30 +33,45 @@ _U, _EE, _S, _C, _D, _J = range(1, 7)
 @lru_cache(maxsize=None)
 def _cd_pow(kc, kd):
     """(1 - s²)^kc (1 - m s²)^kd."""
-    return (1 - _s**2)**kc * (1 - M * _s**2)**kd
+    poly = (1 - _s**2)**kc * (1 - M * _s**2)**kd
+    return tuple((mon[_S], co) for mon, co in poly.iterterms())
 
 
 def red(f):
     """Reduces c², d², j² in a polynomial."""
     if all(mon[_C] < 2 and mon[_D] < 2 and mon[_J] < 2 for mon in f.itermonoms()):
         return f
-    out = {}
-    extra = R.zero
+    out, zero = R.zero, _K.zero
     for mon, co in f.iterterms():
         ec, ed, ej = mon[_C], mon[_D], mon[_J]
-        if ec < 2 and ed < 2 and ej < 2:
-            out[mon] = out.get(mon, 0) + co
-            continue
         base = list(mon)
         base[_C], base[_D], base[_J] = ec & 1, ed & 1, ej & 1
         if ej & 2:
             co = -co
-        extra += R({tuple(base): co}) * _cd_pow(ec >> 1, ed >> 1)
-    return red(R(out) + extra) if extra else R(out)
+        for power, factor in _cd_pow(ec >> 1, ed >> 1):
+            base[_S] = mon[_S] + power
+            exp = tuple(base)
+            out[exp] = out.get(exp, zero) + _product(co, factor)
+    out.strip_zero()
+    return out
+
+
+@lru_cache(maxsize=8192)
+def _product(a, b):
+    # Cancelling rational functions of m dominates repeated polynomial products.
+    return a * b
 
 
 def mul(f, g):
-    return red(f * g)
+    if not R.is_element(f) or not R.is_element(g):
+        return red(f * g)
+    out, zero = R.zero, _K.zero
+    for a, x in f.iterterms():
+        for b, y in g.iterterms():
+            mon = R.monomial_mul(a, b)
+            out[mon] = out.get(mon, zero) + _product(x, y)
+    out.strip_zero()
+    return red(out)
 
 
 def diff_u(f):

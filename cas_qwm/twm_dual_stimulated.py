@@ -19,12 +19,8 @@ Method (see the "Two strong inputs" section of cas_qwm_docs/other_models.md):
    with a source given by the residual of the lower orders. The variational equation decouples
    into Lamé equations of degree 1 and 2.
 
-This module only applies the algebra of the jacobi package to the quantum evolution:
-- jacobi.elliptic_algebra: the coefficients as functions of the number operators (EllipticTail in
-  PF, shifted exactly by NumShift) and their expansion by orders (EllipticAlgebra, registered with
-  PE.register_algebra), with which the operator products of the residual are evaluated;
-- jacobi.dsolve_lame: the ring Q(m)[n, u, E(u), sn, cn, dn] and the closed-form Lamé solver
-  (explicit fundamental solutions, recursive integration as in dsolve_pm).
+EllipticExpansion groups the shifted PF coefficients by order. The Lamé solver uses
+tabulated fundamental solutions and recursive integration of Jacobi functions.
 
 Coefficients are represented in conserved variables: with the weak mode w, two conserved
 "strong" quantities L_X, L_Y and the weak number n = N_w,
@@ -40,9 +36,9 @@ from sympy.core.numbers import Rational
 from sympy.core.singleton import S
 from sympy.physics.quantum.dagger import Dagger
 from .op_pattern.boson_pattern import BosonNum
-from .pattern_perturb import PE, PF, pf_add
+from .pattern_perturb import PF, pf_add
 from .jacobi.dsolve_lame import R, red, mul, diff_u, conj, solve_lame
-from .jacobi.elliptic_algebra import EllipticAlgebra, ls_add, ls_scale, ls_map
+from .jacobi.elliptic_algebra import EllipticAlgebra, EllipticExpansion, ls_add, ls_scale, ls_map
 from .wm_variables import a_p, a_s, a_i, t_, nlc
 
 __all__ = ['TWMDualSolver', 'exact_fock_apply']
@@ -103,9 +99,8 @@ class TWMDualSolver:
             ly[w] = -1
         self.X = strong[0]
         self.alg = EllipticAlgebra(_NOPS, lx, ly, ln, eps)
-        self.pe = PE()
-        self.pe.update({_OPS[k]: -1 for k in strong})
-        self.pe.register_algebra(self.alg)
+        self.expansion = EllipticExpansion(self.alg, {_OPS[k]: -1 for k in strong})
+        self.pe = self.expansion
         self._sols = {}
         self._data = {}
 
@@ -115,18 +110,8 @@ class TWMDualSolver:
         (k,) = PF.from_val(op).table
         return PF({k: self.alg.tail(f)})
 
-    def _orders(self, P, n):
-        """Terms of P expanded up to order n, grouped by order: {order: PF}."""
-        out = {}
-        for term, o in self.pe.expand_pf(P, n, with_order=True):
-            out.setdefault(int(o), []).append(term)
-        return {o: pf_add(*ts) for o, ts in out.items()}
-
-    def _korder(self, key):
-        return int(sum(self.pe.leading_order(b)[1] for b in key[0]))
-
-    def _ring(self, P, key, p):
-        """λ^p coefficient (ring element) of the key in P."""
+    def _coefficient(self, P, key, p):
+        """λ^p coefficient of the key in P."""
         t = P.table.get(key)
         return R.zero if t is None else self.alg.series(t).get(p, R.zero)
 
@@ -169,7 +154,7 @@ class TWMDualSolver:
         weak-number shift from NumShift.
         """
         pNT, inv = dat['NT']
-        Y = self.pe.expand_pf(dat['TT'] * P.adjoint(), k + pNT)
+        Y = self.expansion.truncate(dat['TT'] * P.adjoint(), k + pNT)
         return Y.apply(lambda tl: self.alg.map(tl, lambda f: ls_scale(f, inv, -pNT)))
 
     def _jkey(self, dat, key):
@@ -181,12 +166,12 @@ class TWMDualSolver:
     def residual(self, target, A, cap):
         """b'' - λ²[c b + κ b† b b] of a PF b (u units), expanded up to order cap."""
         dat = self._target_data(_MODES[target])
-        pe, alg = self.pe, self.alg
-        aa = pe.expand_pf(A * A, cap - 1)
-        rhs = pe.expand_pf(PF.from_val(dat['c']) * A + dat['kappa'] * (A.adjoint() * aa), cap - 2)
+        truncate, alg = self.expansion.truncate, self.alg
+        aa = truncate(A * A, cap - 1)
+        rhs = truncate(PF.from_val(dat['c']) * A + dat['kappa'] * (A.adjoint() * aa), cap - 2)
         d2 = A.apply(lambda tl: alg.map(tl, lambda f: ls_map(f, lambda r: diff_u(diff_u(r)))))
         l2 = rhs.apply(lambda tl: alg.map(tl, lambda f: ls_scale(f, R.one, 2)))
-        return pe.expand_pf(d2 - l2, cap)
+        return truncate(d2 - l2, cap)
 
     def _step(self, t, k):
         """
@@ -195,12 +180,12 @@ class TWMDualSolver:
         once, at a representative key K: g_K = (P + Q)_K / 2 and g_J(K) = J[(P - Q)_K / 2].
         """
         dat = self._target_data(t)
-        res = self._orders(self.residual(t, pf_add(*self._sols[t]), k), k)
+        res = self.expansion.by_order(self.residual(t, pf_add(*self._sols[t]), k), k)
         if any(o < k for o in res):
             raise RuntimeError(f'nonzero residual at order {min(res)} while solving order {k}')
         src = -res.get(k, PF())
-        b0 = self._orders(dat['B0'], k).get(k, PF())
-        b1 = self._orders(dat['B1'], k).get(k, PF())
+        b0 = self.expansion.by_order(dat['B0'], k).get(k, PF())
+        b1 = self.expansion.by_order(dat['B1'], k).get(k, PF())
         ins = (src, b0, b1)
         jins = tuple(self._J(dat, X, k) for X in ins)
         keys = set()
@@ -212,9 +197,9 @@ class TWMDualSolver:
                 continue
             kp = self._jkey(dat, key)
             done.update((key, kp))
-            p = k - self._korder(key)
-            xs = [self._ring(X, key, p) for X in ins]
-            js = [self._ring(X, key, p) for X in jins]
+            p = k - self.expansion.key_order(key)
+            xs = [self._coefficient(X, key, p) for X in ins]
+            js = [self._coefficient(X, key, p) for X in jins]
             P = solve_lame(dat['VP'], *[red(x + y) for x, y in zip(xs, js)])
             Q = solve_lame(dat['VQ'], *[red(x - y) for x, y in zip(xs, js)])
             g = red((P + Q) * Rational(1, 2))

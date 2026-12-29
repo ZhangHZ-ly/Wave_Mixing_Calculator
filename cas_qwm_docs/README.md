@@ -97,7 +97,7 @@ The package is organised in three layers; each layer only depends on the ones ab
 | 1 | `cas_qwm.op_pattern` | Single-mode operator patterns (`BosonPat`, `FermionPat`), number operators (`BosonNum`), number shifts and commutators. |
 | 2 | `cas_qwm.pattern_perturb` | Pattern-form reordering (`pf`), the `PF` algebra, perturbative expansion (`PE`). |
 | 3 | `cas_qwm.parametric_multimode` | The `sym_sol_wrapped` subpackage: multimode operators, wave-mixing processors (`WMProcessor`), solvers (`TWMSolver`, `FWMSolver`) and the `WMWrapper` algebra, re-exported by `parametric_multimode` together with the ODE helpers (`dsolve_pm1`, `dsolve_pm2`, `p2s`); the `numeric` subpackage for the exact numerical evolution of given states; the experimental `high_depletion` subpackage (loaded on first use). |
-| – | `cas_qwm.jacobi`, `cas_qwm.twm_dual_stimulated` | The `jacobi` package holds all the elliptic algebra: Jacobi elliptic functions (`jacobi.py`), the elliptic-polynomial ring with its closed-form Lamé solver (`dsolve_lame.py`), and the λ-series of that ring as `PF` coefficients with their `PE` coefficient algebra (`elliptic_algebra.py`). `twm_dual_stimulated` applies it to single-mode three-wave mixing with two strong inputs (`TWMDualSolver`). |
+| – | `cas_qwm.jacobi`, `cas_qwm.twm_dual_stimulated` | Jacobi functions, the Lamé solver and the expansion of shifted `PF` coefficients by operator key. `TWMDualSolver` applies them to single-mode three-wave mixing with two strong inputs. |
 | – | `cas_qwm.opo`, `cas_qwm.schwinger` | Adjoint Lindbladian on normally ordered symbols and the OPO steady state (`AdjointLindblad`, `stationary_moments`, `OPO`); collective spins in Schwinger bosons (`Schwinger`). |
 
 ## Printing conventions

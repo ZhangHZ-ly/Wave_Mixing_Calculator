@@ -1,3 +1,5 @@
+import copy
+
 from sympy.core.containers import Tuple
 from sympy.core.singleton import S
 from sympy.core.add import Add
@@ -429,20 +431,11 @@ class PE:
     order of -1: >> 1, cancels one order of perturbation
     order of oo (S.Infinity): pure zero
 
-    Coefficient algebras (register_algebra) take over the orders and expansions of the expressions
-    they recognize, e.g. functions of number operators kept in a canonical series representation.
-    An algebra provides
-        match(expr) -> bool: whether expr belongs to the algebra,
-        leading_order(expr) -> (leading term, order),
-        expand(expr, n) -> iterable of (term, order) up to the order n.
-    leading_order and expand_expr (hence lo_pf and expand_pf) hand every matching expression to
-    it, so the orders stay in the expansion step: NumShift and the PF products shift the number
-    operators exactly, and the algebra expands the shifted coefficients when they are truncated.
     """
     exclude = frozenset({Add, Mul, Pow, conjugate, Abs,
                         Integral, Sum, Derivative, Subs,
                         Commutator, AntiCommutator, UidCommutator})
-    __slots__ = ('assumptions', 'rc', 'rs', 'rp', 'algebras', '_lo_cache', '_local', '_ex_cache')
+    __slots__ = ('assumptions', 'rc', 'rs', 'rp', '_lo_cache', '_local', '_ex_cache')
 
     def __init__(self, assumptions=None, cache_cap=1 << 14, cache_rotate=True):
         # plain dict (faster than a sympy Dict) with sympified keys and values
@@ -453,7 +446,6 @@ class PE:
         self.rc = {FermionPat}
         self.rs = {Symbol}
         self.rp = {BosonPat: ('name', lambda p: Add(*p.exps))}
-        self.algebras = set()
         self._lo_cache = GenCache(cache_cap, cache_rotate)
         self._local = threading.local()
         self._ex_cache = GenCache(cache_cap, cache_rotate)
@@ -524,17 +516,6 @@ class PE:
             case 'p':
                 self.rp[t] = (id, fh)
 
-    def register_algebra(self, alg, cancel=False):
-        """
-        Registers a coefficient algebra (see the class docstring for its interface), or with
-        cancel == True removes it (the cached leading orders are then cleared).
-        """
-        if cancel:
-            self.algebras.discard(alg)
-            self.clear_cache()
-        else:
-            self.algebras.add(alg)
-    
     def update(self, orders: dict | None = None, clear: bool = False, keep_cache: bool = False):
         """
         Update assumptions with custom symbol/mode orders (an order of 0 removes the entry).
@@ -569,14 +550,15 @@ class PE:
         Returns a copy of the current instance.
         If cache == True, also copies the caches of leading orders and expansions.
         """
-        new = PE(self.assumptions, self.cache_cap, self.cache_rotate)
+        # Keep subclass-specific expansion rules, but isolate mutable PE state.
+        new = copy.copy(self)
+        new.assumptions = self.assumptions.copy()
+        new._local = threading.local()
         new.rc = self.rc.copy()
         new.rs = self.rs.copy()
         new.rp = self.rp.copy()
-        new.algebras = self.algebras.copy()
-        if cache:
-            new._lo_cache = self._lo_cache.copy()
-            new._ex_cache = self._ex_cache.copy()
+        new._lo_cache = self._lo_cache.copy() if cache else GenCache(self.cache_cap, self.cache_rotate)
+        new._ex_cache = self._ex_cache.copy() if cache else GenCache(self.cache_cap, self.cache_rotate)
         return new
 
     def leading_order(self, expr):
@@ -592,9 +574,6 @@ class PE:
             return S.Zero, S.Infinity
         if expr.is_number:
             return expr, S.Zero
-        for alg in self.algebras:
-            if alg.match(expr):
-                return alg.leading_order(expr)
         if isinstance(expr, (Abs, conjugate)):
             le, oe = self.leading_order(expr.args[0])
             return expr.func(le), oe
@@ -722,10 +701,6 @@ class PE:
         # we expect the order limit to be identified
         if not n.is_number or n.is_infinite:
             raise ValueError('Expect identified finite order')
-        for alg in self.algebras:
-            if alg.match(expr):
-                yield from alg.expand(expr, n)
-                return
         if expr in self._subs_cache:
             yield from self.expand_expr(self._subs_cache[expr], n)
             return

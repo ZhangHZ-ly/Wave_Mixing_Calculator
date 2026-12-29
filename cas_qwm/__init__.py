@@ -10,10 +10,9 @@ Layered architecture (in ascending order of abstraction, descending order of pri
    Multimode processors, solvers (TWM, FWM), differential equations (dsolve_pm), and algebraic wrappers;
    its numeric subpackage (loaded on first use) evolves Fock and coherent inputs exactly.
 4. jacobi, twm_dual_stimulated:
-   The jacobi package holds the elliptic algebra: Jacobi elliptic functions, the elliptic-polynomial
-   ring with its Lamé solver (jacobi.dsolve_lame) and its PF/PE coefficient algebra
-   (jacobi.elliptic_algebra); twm_dual_stimulated applies it to the single-mode three-wave mixing
-   with two strong inputs.
+   The jacobi package provides Jacobi functions, a Lamé solver and expansion of shifted PF
+   coefficients. twm_dual_stimulated applies them to single-mode three-wave mixing with two
+   strong inputs.
 5. opo, schwinger:
    opo: adjoint Lindbladian on normally ordered symbols and the single-pair OPO steady state in 1/N_th;
    schwinger: collective spins as two-mode boson expressions and states.

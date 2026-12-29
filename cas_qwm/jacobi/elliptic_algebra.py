@@ -1,19 +1,15 @@
 """
-λ-series of elliptic polynomials as functions of number operators, and their coefficient algebra
-for pattern forms (PF) and the perturbative expander (PE).
+λ-series of Jacobi functions for pattern forms (PF).
 
 Three number operators (N_1, N_2, N_3) are mapped linearly onto two large quantities L_X, L_Y and
 one parameter n,
     L_X = Σ x_k N_k,  L_Y = Σ y_k N_k,  n = Σ z_k N_k,
 with m = ε L_X / L_Y, λ = L_Y^(-1/2) and the elliptic argument u = χ t sqrt(L_Y). A function of
-the number operators is an LSeries {p: f_p} = Σ λ^p f_p(u, m, n) with f_p in the ring of
-dsolve_lame. As a PF coefficient it is an EllipticTail(id, N_1, N_2, N_3), whose arguments NumShift
-shifts exactly; EllipticAlgebra, registered with PE.register_algebra, expands the shifted tails by
-orders: exactly in n, and as Taylor series in λ² on (u, m, λ) through the closed-form derivatives
-of the Jacobi functions.
+the number operators is an LSeries {p: f_p} = Σ λ^p f_p(u, m, n). NumShift shifts the arguments
+of its EllipticTail exactly. EllipticExpansion truncates each PF coefficient using its key order
+and the directional derivatives of the Jacobi functions along the shift.
 """
 from __future__ import annotations
-from fractions import Fraction
 from sympy.core.add import Add
 from sympy.core.function import Function
 from sympy.core.numbers import I, Integer, Rational
@@ -23,10 +19,11 @@ from sympy.functions.elementary.miscellaneous import sqrt
 from sympy.matrices import Matrix
 from sympy.polys.domains import QQ
 from ..op_pattern.boson_pattern import BosonNum
+from ..pattern_perturb import PE, PF
 from .jacobi import jacobi_sn, jacobi_cn, jacobi_dn, jacobi_epsilon
 from .dsolve_lame import m as _m, R, M, mul, conj, key, diff_um, evaluate
 
-__all__ = ['ls_add', 'ls_mul', 'ls_scale', 'ls_map', 'EllipticTail', 'EllipticAlgebra']
+__all__ = ['ls_add', 'ls_mul', 'ls_scale', 'ls_map', 'EllipticTail', 'EllipticAlgebra', 'EllipticExpansion']
 
 _n, _u, _E, _s, _c, _d, _j = R.gens
 
@@ -83,25 +80,6 @@ def ls_map(f, fn):
     return out
 
 
-def _ser_mul(a, b, K):
-    """Truncated product of power series in x (lists of ring elements, index = power)."""
-    out = [R.zero] * (K + 1)
-    for i, x in enumerate(a):
-        if not x:
-            continue
-        for k, y in enumerate(b[:K + 1 - i]):
-            if y:
-                out[i + k] += mul(x, y)
-    return out
-
-
-def _binom(alpha, k):
-    r = Fraction(1)
-    for i in range(k):
-        r *= (alpha - i) / Fraction(i + 1)
-    return Rational(r.numerator, r.denominator)
-
-
 # ============================================================================================
 # PF coefficients
 # ============================================================================================
@@ -137,12 +115,56 @@ class EllipticTail(Function):
         return 'F%s(%s)' % (self.args[0], ', '.join(printer._print(a) for a in self.args[1:]))
 
 
+class EllipticExpansion(PE):
+    """Expand a bosonic PF with known elliptic coefficients, one pattern key at a time."""
+
+    def __init__(self, alg, orders):
+        super().__init__()
+        self.alg = alg
+        self.update(orders)
+
+    def leading_order(self, expr):
+        if not expr.is_number and self.alg._match(expr):
+            return expr, Integer(self.alg._lo(expr))
+        return super().leading_order(expr)
+
+    def _expand_expr(self, expr, n, **kwargs):
+        # Support mixed expressions through the inherited expand_expr / expand_pf API.
+        if not expr.is_number and self.alg._match(expr):
+            for p, r in sorted(self.alg.to_ls(expr, int(n)).items()):
+                yield self.alg.tail({p: r}), Integer(p)
+        else:
+            yield from super()._expand_expr(expr, n, **kwargs)
+
+    def key_order(self, key):
+        return int(sum(PE.leading_order(self, b)[1] for b in key[0]))
+
+    def terms(self, pf, cap):
+        """Yield (pattern key, key order, truncated coefficient series)."""
+        if pf.npf or any(key[1] for key in pf.table):
+            raise ValueError('Expected a normally ordered elliptic pattern form')
+        for key, expr in pf.table.items():
+            order = self.key_order(key)
+            series = self.alg.to_ls(expr, cap - order)
+            if series:
+                yield key, order, series
+
+    def truncate(self, pf, cap):
+        return PF({key: self.alg.tail(f) for key, _, f in self.terms(pf, cap)})
+
+    def by_order(self, pf, cap):
+        out = {}
+        for key, order, f in self.terms(pf, cap):
+            for p, r in f.items():
+                out.setdefault(order + p, {})[key] = self.alg.tail({p: r})
+        return {k: PF(table) for k, table in out.items()}
+
+
 class EllipticAlgebra:
     """
     Coefficient algebra of LSeries in the number operators `nops` (three BosonNum objects), with
     L_X, L_Y, n given by the integer coefficient tuples `lx`, `ly`, `ln` over `nops` and
-    m = eps L_X / L_Y. Implements the PE coefficient-algebra interface (match, leading_order,
-    expand) for polynomials in the number operators and the EllipticTails of this algebra.
+    m = eps L_X / L_Y.
     """
 
     def __init__(self, nops, lx, ly, ln, eps=1):
@@ -159,74 +181,30 @@ class EllipticAlgebra:
             self.N.append({p: r for p, r in ((-2, R(a * eps) * M + R(b)), (0, c * _n)) if r})
         self._shift_cache = {}
         self._ls_cache = {}
-        self._pow_cache = {}
 
     def lshift(self, dN):
         """Number shift dN -> (dL_X, dL_Y, dn)."""
         return tuple(sum(c * d for c, d in zip(row, dN)) for row in (self.lx, self.ly, self.ln))
 
     # ------------------------------------- shifts -----------------------------------------
-    def _dpow(self, dLX, dLY, K, a, b):
-        """
-        Series in x = λ² (lists of length K + 1) of Δu^a Δm^b for a shift (dL_X, dL_Y) at fixed t,
-        where Δu = u[(1 + dL_Y x)^(1/2) - 1], Δm = x (ε dL_X - m dL_Y) / (1 + dL_Y x);
-        with a = 'A': (1 + dL_Y x)^(-b/2). None if the series vanishes.
-        """
-        ck = (dLX, dLY, K, a, b)
-        if ck in self._pow_cache:
-            return self._pow_cache[ck]
-        if a == 'A':
-            res = [R(_binom(Fraction(-b, 2), k) * dLY**k) for k in range(K + 1)]
-        elif a == 0 and b == 0:
-            res = [R.one] + [R.zero] * K
-        elif b == 0:
-            prev = self._dpow(dLX, dLY, K, a - 1, 0)
-            du = [R.zero] + [_u * _binom(Fraction(1, 2), k) * dLY**k for k in range(1, K + 1)]
-            res = None if prev is None else _ser_mul(prev, du, K)
-        else:
-            prev = self._dpow(dLX, dLY, K, a, b - 1)
-            c0 = self.eps * dLX - M * dLY
-            dm = [R.zero] + [R(c0 * (-dLY)**(k - 1)) for k in range(1, K + 1)]
-            res = None if prev is None else _ser_mul(prev, dm, K)
-        if res is not None and not any(res):
-            res = None
-        self._pow_cache[ck] = res
-        return res
-
     def shift_ring(self, r, p, dLX, dLY, dn, K):
-        """λ^p r(u, m, n) at shifted (L_X, L_Y, n), as {power: ring} up to λ^(p + 2K)."""
-        ck = (key(r), p, dLX, dLY, dn, K)
-        if ck in self._shift_cache:
-            return self._shift_cache[ck]
-        if dLX == 0 and dLY == 0:
-            res = {p: r.compose(_n, _n + dn) if dn else r}
-        else:
-            ser = [R.zero] * (K + 1)
-            fa = 1
-            for a in range(K + 1):
-                fa *= max(a, 1)
-                if not diff_um(r, a, 0):
-                    break
-                fb = 1
-                for b in range(K + 1 - a):
-                    fb *= max(b, 1)
-                    dr = diff_um(r, a, b)
-                    if not dr:
-                        break
-                    pw = self._dpow(dLX, dLY, K, a, b)
-                    if pw is None:
-                        break
-                    coef = Rational(1, fa * fb)
-                    for k, x in enumerate(pw):
-                        if x:
-                            ser[k] += mul(x, dr) * coef
-            ser = _ser_mul(self._dpow(dLX, dLY, K, 'A', p), ser, K)
-            res = {}
-            for k, x in enumerate(ser):
-                if x:
-                    res[p + 2 * k] = x.compose(_n, _n + dn) if dn else x
-        self._shift_cache[ck] = res
-        return res
+        """Taylor coefficients along the number shift at fixed time, through λ^(p+2K)."""
+        if K == 0 or not (dLX or dLY):
+            return {p: r.compose(_n, _n + dn) if dn else r}
+        # Acting on λ^q f, the directional derivative raises q by two.
+        # The weak occupation is translated exactly, independently of this derivative.
+        ck = (key(r), p, dLX, dLY)
+        terms = self._shift_cache.get(ck, (r,))
+        while len(terms) <= K and terms[-1]:
+            k, f = len(terms), terms[-1]
+            q = p + 2 * (k - 1)
+            df = diff_um(f, 0, 1) * (self.eps * dLX - M * dLY)
+            if dLY:
+                df += (_u * diff_um(f, 1, 0) - q * f) * Rational(dLY, 2)
+            terms += (df * Rational(1, k),)
+        self._shift_cache[ck] = terms
+        return {p + 2*i: f.compose(_n, _n + dn) if dn else f
+                for i, f in enumerate(terms[:K + 1]) if f}
 
     def shift(self, f, dN, maxp):
         """f(N + dN), truncated at λ^maxp."""
@@ -314,17 +292,8 @@ class EllipticAlgebra:
         self._ls_cache[ck] = res
         return res
 
-    # ------------------------------ PE interface ------------------------------------------
-    def match(self, e):
-        """Whether e is a polynomial in the number operators and the EllipticTails of this algebra."""
-        if e.is_number:
-            return False
-        ck = ('m', e)
-        if ck not in self._ls_cache:
-            self._ls_cache[ck] = self._match(e)
-        return self._ls_cache[ck]
-
     def _match(self, e):
+        """Whether e can be converted to a series in this set of number operators."""
         if e.is_number:
             return True
         if isinstance(e, EllipticTail):
@@ -337,13 +306,6 @@ class EllipticAlgebra:
             return e.exp.is_Integer and e.exp >= 0 and self._match(e.base)
         return False
 
-    def leading_order(self, e):
-        return e, Integer(self._lo(e))
-
-    def expand(self, e, n):
-        for p, r in sorted(self.to_ls(e, int(n)).items()):
-            yield self.tail({p: r}), Integer(p)
-
     # ------------------------------------ output ------------------------------------------
     def symbols(self, chi_t=None):
         """SymPy expressions of L_X, L_Y, m, n in the number operators, and u = chi_t sqrt(L_Y)."""
@@ -354,21 +316,27 @@ class EllipticAlgebra:
             out['u'] = chi_t * sqrt(LY)
         return out
 
-    def to_expr(self, f, chi_t=None):
+    def to_expr(self, f, chi_t=None, *, jacobi_args=None):
         """
         SymPy expression of an LSeries: in the number operators with u = chi_t sqrt(L_Y) if chi_t
-        is given, otherwise with the symbols λ, m, n, u and sn, cn, dn, E for the Jacobi functions.
+        is given. Pass jacobi_args=(u, m) for differentiable Jacobi functions with independent
+        arguments. With neither option, use the compact symbols λ, m, n, u, sn, cn, dn, E.
         """
         gens = [Symbol(str(g)) for g in R.gens]
+        if chi_t is not None and jacobi_args is not None:
+            raise ValueError('Specify either chi_t or jacobi_args')
+        nv, lamv = Symbol('n'), Symbol('λ')
         if chi_t is not None:
             sy = self.symbols(chi_t)
-            uu, mm = sy['u'], sy['m']
-            vals = [sy['n'], uu, jacobi_epsilon(uu, mm), jacobi_sn(uu, mm), jacobi_cn(uu, mm),
-                    jacobi_dn(uu, mm), I]
-            lamv, mv = sy['LY']**Rational(-1, 2), mm
+            jacobi_args = sy['u'], sy['m']
+            nv, lamv = sy['n'], sy['LY']**Rational(-1, 2)
+        if jacobi_args is not None:
+            uu, mv = jacobi_args
+            vals = [nv, uu, jacobi_epsilon(uu, mv), jacobi_sn(uu, mv), jacobi_cn(uu, mv),
+                    jacobi_dn(uu, mv), I]
         else:
             vals = [Symbol(x) for x in ('n', 'u', 'E', 'sn', 'cn', 'dn')] + [I]
-            lamv, mv = Symbol('λ'), Symbol('m')
+            mv = Symbol('m')
         sub = dict(zip(gens, vals))
         sub[_m] = mv
         return Add(*[lamv**p * r.as_expr().xreplace(sub) for p, r in f.items()])
