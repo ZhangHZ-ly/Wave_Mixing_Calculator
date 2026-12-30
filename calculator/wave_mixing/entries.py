@@ -17,6 +17,7 @@ TWM_SOLVERS = (
     (TWMSolver(True, False), TWMSolver(True, True)),
 )
 FWM_SOLVER = FWMSolver()
+SOLVERS = (*TWM_SOLVERS[0], *TWM_SOLVERS[1], FWM_SOLVER)
 
 
 def get_wm_solver(process: str = 'twm_dc', mismatch: bool = False) -> WMSolver:

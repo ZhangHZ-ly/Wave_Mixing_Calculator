@@ -683,22 +683,25 @@ function renderModalFormulaWithTabs(containerEl, tabPrefix, { latexT = null, lat
 // displayed form; asserted ones keep their configuration
 const WM_SAVE_SOURCES = {
   tab3: {
-    result: () => (currentWmLatex ? cachedWmResult : null), gain: () => wmUseGain,
+    result: () => (currentWmLatex ? cachedWmResult : null), gain: () => wmUseGain, form: () => wmForm,
     title: 'Save Answer Area Expression (Tab 3)',
     missing: 'Answer area has no evaluated wave-mixing result! Please enter an expression and compute it first.'
   },
   assert: {
-    result: () => cachedAssertResult, gain: () => assertUseGain, asserted: true,
+    result: () => cachedAssertResult, gain: () => assertUseGain, form: () => assertForm, asserted: true,
     title: 'Save Asserted Expression (Tab 3)', missing: 'No asserted result to save! Please calculate under assertions first.'
   },
   plot: {
-    result: () => (plotExprResult?.savable ? plotExprResult : null), gain: () => plotResultGain,
+    result: () => (plotExprResult?.savable ? plotExprResult : null), gain: () => plotResultGain, form: () => plotResultForm,
     asserted: true, title: 'Save Asserted Expression (Tab 3)',
     missing: 'No asserted result to save! Please calculate under assertions first.'
   }
 };
 
-function openSaveAnswerModal(ws) {
+// [time, gain] LaTeX of a result in the shown display form, as saved to the table
+const savedLatex = (r, form) => ['latex_t', 'latex_g'].map(k => r[form ? `${k}_${form}` : k]);
+
+async function openSaveAnswerModal(ws) {
   activeWorkspace = ws || 'tab2';
   closeDropdowns();
   const orderInfo = document.getElementById('wm-save-order-info');
@@ -719,8 +722,18 @@ function openSaveAnswerModal(ws) {
       alert(wm.missing);
       return;
     }
+    const form = wm.form();
+    if (form) {
+      try {
+        await Promise.all([false, true].map(g => resultLatex(wmResult, g, form)));
+      } catch (err) {
+        alert(err.message);
+        return;
+      }
+    }
     title = wm.title;
-    preview = { latexT: wmResult.latex_t, latexG: wmResult.latex_g, defaultTab: wm.gain() ? 'g' : 't' };
+    const [latexT, latexG] = savedLatex(wmResult, form);
+    preview = { latexT, latexG, defaultTab: wm.gain() ? 'g' : 't' };
   } else {
     if (!currentPfLatex) {
       alert('Answer area has no evaluated PF result! Please enter an expression and compute it first.');
@@ -844,6 +857,7 @@ async function saveAnswerExpression() {
   let entry, resultId;
   if (wm) {
     const r = wm.result();
+    const [latexT, latexG] = savedLatex(r, wm.form());
     resultId = r.result_id;
     // the cascaded stage of a result without assertions is kept with it (with the preset order)
     const ownCascade = !wm.asserted && r.ctx && r.ctx.cascade
@@ -855,8 +869,8 @@ async function saveAnswerExpression() {
       sourceInput: r.sourceInput,
       // with the symbols of the cascaded stage, rebuilt with the assertions
       refs: namedRefs([r.sourceInput, ...(cascade ? [cascade.symbol, ...cascade.phases] : [])].join(' '), arr),
-      latex_t: r.latex_t,
-      latex_g: r.latex_g,
+      latex_t: latexT,
+      latex_g: latexG,
       order: r.order,
       leadingOrder: r.leading_order,
       process: r.process,

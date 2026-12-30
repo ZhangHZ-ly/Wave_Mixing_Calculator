@@ -1,12 +1,13 @@
 """
 Results of Tab 3 kept by the backend: the saved expressions (by definition id) and the evaluated
-results (by result id), recorded for saving to the table and their exponential form.
+results (by result id), recorded for saving to the table and for their other display forms.
 """
 from __future__ import annotations
 from collections import OrderedDict
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from cas_qwm.parametric_multimode import WMSolver, WMWrapper
+from cas_qwm.wm_variables import g_hat, gain, t_
 from sympy.core.singleton import S
 from sympy.functions.elementary.exponential import exp
 
@@ -17,7 +18,7 @@ from .orders import as_order, order_text
 from .parsing import WMEvalContext
 
 __all__ = ['WM_VARIABLES', 'saved_wrapper', 'save_wm_variable', 'pack_wm', 'unpack_wm', 'RESULTS',
-           'record_result', 'save_result_variable', 'exp_latex']
+           'record_result', 'save_result_variable', 'form_latex']
 
 # saved Tab 3 expressions by definition id
 WM_VARIABLES: Dict[str, WMWrapper] = {}
@@ -62,23 +63,24 @@ def unpack_wm(text: str) -> WMWrapper:
     return WMWrapper(get_wm_solver(*_SOLVER_KEYS[k]).processor, dr, b_left, order, truncate=False)
 
 
-def record_result(ctx: WMEvalContext, val_t: WMWrapper, val_g: WMWrapper, order: int,
+def record_result(ctx: WMEvalContext, val_t: WMWrapper, gain_form: Callable[[], WMWrapper], order: int,
                   use_gain: bool) -> Dict[str, Any]:
     """
     The rendered time / gain results, the leading order, the accuracy order and whether the
     default modes remain, recorded under the returned `result_id` (for saving to the table).
+    Only the time form is kept; `gain_form` derives the gain form from it.
     The accuracy order follows the product rule of WMWrapper (the referenced variables entering
     with their recorded orders), so it may fall below the preset `order`.
     """
     s = ctx.solver
     res_order = order if val_t.is_exact else min(val_t.order, order)
     latex_t = display_latex(val_t.expr, ctx.disp_subs)
-    latex_g = display_latex(val_g.expr, ctx.disp_subs)
+    latex_g = display_latex(gain_form().expr, ctx.disp_subs)
     leading_order = val_t.lo  # a vanishing result: order 0
     if leading_order is S.Infinity:
         leading_order = S.Zero
-    rid = keep_result(RESULTS, {'val_t': val_t, 'val_g': val_g, 'solver': s, 'order': res_order,
-                                'disp_subs': ctx.disp_subs})
+    rid = keep_result(RESULTS, {'val_t': val_t, 'gain_form': gain_form, 'solver': s, 'order': res_order,
+                                'mismatch': ctx.mismatch, 'disp_subs': ctx.disp_subs})
     return {
         'result_id': rid,
         'latex': latex_g if use_gain else latex_t, 'latex_t': latex_t, 'latex_g': latex_g,
@@ -97,16 +99,18 @@ def save_result_variable(result_id: str, def_id: str) -> Optional[WMWrapper]:
     return save_wm_variable(def_id, store['val_t'], store['solver'], order=store['order'])
 
 
-def exp_latex(result_id: str, use_gain: bool = False) -> str:
+def form_latex(result_id: str, form: str, use_gain: bool = False) -> str:
     """
-    Cached LaTeX of a recorded result in exponential form (the gain form is rewritten itself,
-    i.e. after t -> g).
+    LaTeX of a recorded result (time or gain form) with its hyperbolic / trigonometric functions
+    as sums of functions of multiple angles ('sum') or as exponentials ('exp').
     """
     store = RESULTS.get(result_id)
     if store is None:
         raise ValueError('The result is no longer kept: please calculate again.')
-    key = 'val_g' if use_gain else 'val_t'
-    cache = store.setdefault('exp', {})
-    if key not in cache:
-        cache[key] = store[key].expr.rewrite(exp).expand()
-    return display_latex(cache[key], store['disp_subs'])
+    val, s = store['gain_form']() if use_gain else store['val_t'], store['solver']
+    if form == 'exp':
+        expr = val.expr.rewrite(exp).expand()
+    else:
+        rad = (2 * s.gc) ** 2 if store['mismatch'] else None
+        expr = val.apply(lambda e: s.processor.time_simp(e, (t_, gain, g_hat), rad, True)).expr
+    return display_latex(expr, store['disp_subs'])

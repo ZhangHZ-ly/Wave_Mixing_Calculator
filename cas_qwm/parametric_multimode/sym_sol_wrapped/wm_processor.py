@@ -10,11 +10,9 @@ from sympy.core.symbol import Dummy, Symbol, symbols
 from sympy.core.numbers import Integer
 from sympy.core.add import Add
 from sympy.core.mul import Mul
-from sympy.core.power import Pow
-from sympy.core.function import _mexpand
-from sympy.core.traversal import bottom_up, preorder_traversal
+from sympy.core.function import _mexpand, expand_trig
+from sympy.core.traversal import preorder_traversal
 from sympy.core.exprtools import factor_terms
-from sympy.core.sorting import default_sort_key
 from sympy.polys.polytools import Poly, parallel_poly_from_expr
 from sympy.polys.polyerrors import ExactQuotientFailed, PolynomialError
 from sympy.polys.rationaltools import together
@@ -22,11 +20,10 @@ from sympy.simplify.radsimp import collect
 from sympy.physics.quantum.boson import BosonOp
 from sympy.physics.quantum.commutator import Commutator
 from ...wm_variables import *
-from ...op_pattern import BosonNum, BosonPat, NumShift
+from ...op_pattern import BosonNum, NumShift
 from ...pattern_perturb import BSC, PF, PF0, PF1, PE, OPF
-from ...pattern_perturb.pattern_form import pf_add, _vpk, _ps, _mps
-from ...dsolve_pm import group_terms, TR8h_selective, TR8_selective
-from sympy.functions.elementary.exponential import exp
+from ...pattern_perturb.pattern_form import pf_add, _vpk, _ps, _mps, bn_simp, rewrite
+from ...dsolve_pm import TimePolys
 from sympy.functions.elementary.hyperbolic import cosh, sinh
 from sympy.functions.elementary.trigonometric import cos, sin
 from .multimode import (MultimodeCOP, MultimodeNum, MultimodeNum2)
@@ -129,7 +126,7 @@ def unify_radicand(expr, rad):
                 return (q.as_expr() / den).xreplace(back).xreplace({g: root}) ** x.exp * rad ** (k * x.exp)
         return x
 
-    return bottom_up(expr, canon)
+    return rewrite(expr, canon)
 
 
 class WMProcessor:
@@ -152,16 +149,14 @@ class WMProcessor:
                   if dc else (MultimodeCOP(a_p.name, a_s.name, 1, 0),
                               MultimodeCOP(a_p.name, a_s.name, 1)))
         self.mmn2 = MultimodeNum2(*self.a[0].args[:3])
-        self.base_orders = {**dict.fromkeys(self.a[0].names, S.Zero),
-                            self.nd.name: S.NegativeOne, nlc: nlc_order}
+        # the default coherent amplitude has the order of the drive
+        self.base_orders = {**dict.fromkeys(self.a[0].names, S.Zero), self.nd.name: S.NegativeOne,
+                            alpha_0 if dc else alpha_2: S.NegativeOne, nlc: nlc_order}
         self.pe = PE()
         self.pe.register(MultimodeNum)
         self.pe.register(MultimodeNum2)
         self.pe.register(MultimodeCOP)
-        self._init_pe()
-
-    def _init_pe(self, clear=False):
-        self.pe.update(self.base_orders, clear=clear)
+        self.pe.update(self.base_orders)
 
     @cached_property
     def init_ops(self) -> dict:
@@ -259,7 +254,8 @@ class WMProcessor:
             raise ValueError('The expression does not support expand-with-func')
         if ws:
             terms, acc = self.pe._func_terms(
-                func, order, ws, WMWrapper._parts, self.d_add, lambda v: WMWrapper(self, PF.from_val(v)))
+                func, order, ws, WMWrapper._parts, self.d_add,
+                lambda v: WMWrapper(self, PF({_vpk: bn_simp(v)})))
             result = self.d_add(*(t for t, _ in terms)).expand(acc)
         else:
             result = WMWrapper(self, self.pe.expand_func_pf(func, order))
@@ -298,107 +294,53 @@ class WMProcessor:
                 expr = _mps(expr, {self.nd: _nd})
             return _ps(expr)
 
-        return bottom_up(expr, combine_n)
+        return rewrite(expr, combine_n)
 
-    def p2s_group(self, expr):
+    def time_polys(self, exprs, rad=None) -> TimePolys:
         """
-        Group the functions of g and process product-to-sum to
-        hyperbolic/triangular functions.
+        The coefficients `exprs` as polynomials in the (hyperbolic: dc) time functions. Equal terms
+        cancel: Σ N_2 is written with Σ N_1 and mmn2, and N of the driving field with
+        rad = 4 gc^2 if this contains the phase mismatch.
         """
-        grouped = defaultdict(list)
-        for term in Add.make_args(expr):
-            coeffs = []
-            x_part = []
-            for factor in Mul.make_args(term):
-                if factor.has(gain):
-                    x_part.append(factor)
-                else:
-                    coeffs.append(factor)
-            term_grouped = group_terms(_mexpand(Mul(*x_part)), gain, self.dc)
-            for k, v in term_grouped.items():
-                grouped[k].append(Mul(Add(*v), *coeffs))
-        return grouped
+        n1, n2 = self.a[0].names
+        A, B, D, nd = MultimodeNum(n1), MultimodeNum(n2), self.mmn2, self.nd
+        # mmn2 = Σ(1 + N_1 + N_2) for dc, Σ(N_2 - N_1) for fc
+        first, second, both = ((D - B - nm, D - A - nm, A + B + nm) if self.dc else (B - D, D + A, B - A))
+        sums = {n1: A, n2: second}
+        A1, B1 = MultimodeNum(n1, 1), MultimodeNum(n2, 1)
+        shifts = [{}, {B: B1 - nm}]
+        forms = [[{}, {A: A1 - nm}, *({A: first.xreplace(b)} for b in shifts),
+                  *({**a, D: both.xreplace(a | b)} for a in ({}, {A: A1 - nm}) for b in shifts)]]
+        drive, names = None, {}
+        if rad is not None and rad.has(pm):
+            r = Dummy('r')
+            names[r], rad = rad, _mexpand(rad)
+            const = rad.subs(nd, 0)  # ∓Δk^2
+            drive = (r - const) / rad.coeff(nd)
+            forms.insert(0, [{r: rad}, {pm**2: (r - rad + const) * const / pm**2}, {}])
 
-    def p2s(self, expr, xs=(t_,), simp=None):
-        """
-        Product-to-sum of the hyperbolic (dc) / trigonometric (fc) functions of the time
-        variables xs, applied to each variable separately (functions of different variables
-        are not combined), with the terms grouped by their time-dependent parts; the
-        optional `simp` is applied to the coefficient of each time-dependent part.
+        def canon(q):
+            if isinstance(q, MultimodeNum) and q != A and q.name in sums:
+                return sums[q.name] + q.displacement * nm
+            return drive if q == nd else None
+        return TimePolys(exprs, self.dc, canon, forms, names)
 
-        The functions of a variable x have arguments k*x with constant k, so they are
-        grouped directly in x. The number operators of a PF tail commute with each other and
-        are replaced by commutative nonnegative dummies during the transformation: the time
-        functions are then factored out freely, and powers and exponential phases (e.g. the
-        FWM self-phase modulation) merge.
+    def time_simp(self, expr, xs=(t_,), rad=None, angles=False):
         """
-        simp = simp or (lambda e: e)
-        if not isinstance(expr, Expr) or expr.is_number or not expr.has(*xs):
-            return simp(expr)
-        nums = {a: Dummy(nonnegative=True) for a in sorted(
-            expr.atoms(BosonNum, MultimodeNum, MultimodeNum2), key=default_sort_key)}
-        e = expr.xreplace(nums)
-        if not e.is_commutative:
-            return simp(expr)
+        Collects expr by the time variables xs as a polynomial in the hyperbolic (dc) /
+        trigonometric (fc) functions, with cosh (cos) at most to the first power, and simplifies the
+        coefficients. With a phase mismatch, rad = 4 gc^2 merges the powers of this radicand.
+        angles: with functions of multiple angles instead (product-to-sum).
+        """
+        nums = {a: Dummy() for a in (g_hat, *expr.atoms(BosonNum, MultimodeNum, MultimodeNum2))}
+        if not expr.xreplace(nums).is_commutative:
+            return self.n_simp(expr)
+        if angles:
+            expr = expand_trig(expr)
         funcs = (cosh, sinh) if self.dc else (cos, sin)
-        tr8 = TR8h_selective if self.dc else TR8_selective
-
-        groups = {S.One: e}  # {time-dependent part: coefficient}
-
-        def expand_x(m):
-            # only products are distributed: powers other than positive integer ones (denominators,
-            # roots, also inside the function arguments) and exponentials of the time variables
-            # are held fixed, since expand_mul would expand their bases and move exp(-x), numbers
-            # and roots into expanded denominators
-            held = {a: Dummy() for a in m.atoms(Pow, exp)
-                    if (a.func is exp and a.has(*xs))
-                    or (a.is_Pow and not (a.exp.is_Integer and a.exp > 0))}
-            return _mexpand(m.xreplace(held)).xreplace({d: a for a, d in held.items()})
-        for x in xs:
-            def is_time(f):
-                if f.is_Pow and f.exp.is_Integer and f.exp > 0:
-                    f = f.base
-                return f == x or (f.func in funcs and f.args[0].has(x))
-
-            p2s_cache = {}
-
-            def time_terms(tp):
-                """[(time part, constant)] of the product-to-sum of a product of time factors."""
-                if tp not in p2s_cache:
-                    out = []
-                    for t in Add.make_args(expand_x(tr8(tp, x))):
-                        key, const = [], []
-                        for f in Mul.make_args(t):
-                            (key if is_time(f) else const).append(f)
-                        out.append((Mul(*key), Mul(*const)))
-                    p2s_cache[tp] = out
-                return p2s_cache[tp]
-
-            grouped = defaultdict(list)
-            for k0, coeff in groups.items():
-                for term in Add.make_args(coeff):
-                    # the factors free of x are kept unexpanded
-                    cs, x_part = [], []
-                    for f in Mul.make_args(term):
-                        (x_part if f.has(x) else cs).append(f)
-                    for t in Add.make_args(expand_x(Mul(*x_part))):
-                        tf, rest = [], []
-                        for f in Mul.make_args(t):
-                            (tf if is_time(f) else rest).append(f)
-                        for key, const in time_terms(Mul(*tf)):
-                            grouped[k0 * key].append(Mul(const, *cs, *rest))
-            groups = {k: Add(*v) for k, v in grouped.items()}
-
-        back = {d: a for a, d in nums.items()}
-
-        def simp_coeff(c):
-            # exponentials of the time variables (e.g. phases) are held fixed, so that
-            # `simp` does not merge them into the powers of the other factors
-            c = c.xreplace(back)
-            phases = {a: Dummy() for a in c.atoms(exp) if a.has(*xs)}
-            return simp(c.xreplace(phases)).xreplace({d: a for a, d in phases.items()})
-
-        return Add(*(k.xreplace(back) * simp_coeff(c) for k, c in groups.items()))
+        expr = expr.xreplace({f: f.func(bn_simp(f.args[0])) for f in expr.atoms(*funcs)})
+        polys = self.time_polys([expr], rad)
+        return polys.expr(polys(expr), xs, angles)
 
     def d_add(self, *ws):
         """

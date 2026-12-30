@@ -3,14 +3,14 @@ from functools import cache
 from threading import RLock
 from sympy.core.singleton import S
 from sympy.core.numbers import I
-from sympy.core.mul import Mul
 from sympy.core.symbol import Dummy
 from sympy.core.traversal import bottom_up
 from sympy.functions.elementary.complexes import Abs
 from sympy.functions.elementary.exponential import exp
+from sympy.functions.elementary.hyperbolic import cosh, sinh
+from sympy.functions.elementary.trigonometric import cos, sin
 from sympy.physics.quantum.dagger import Dagger
 from ...pattern_perturb.pattern_form import PF, _vpk, _ps, bn_simp
-from ...dsolve_pm import dsd1, dsd2
 from .multimode import MultimodeNum2
 from ...wm_variables import a_p, a_s, a_i, t_, nlc, pm, gain, g_hat, alpha_0, alpha_2
 from .wm_processor import WMProcessor, unify_radicand
@@ -84,13 +84,23 @@ class WMSolver(Sequence):
         """Solutions accurate up to `order`, without accuracy label (exact arithmetic)."""
         raise NotImplementedError
 
-    def _expand_g(self, w: WMWrapper, order) -> WMWrapper:
+    def _homogeneous(self, h, f0, df0):
+        """Solution of f'' = gc² f (h) or f'' = -gc² f with f(0) = f0, f'(0) = df0 gc."""
+        g = self.gc * t_
+        return f0 * (cosh(g) if h else cos(g)) + df0 * (sinh(g) if h else sin(g))
+
+    def _integrate(self, w: WMWrapper, n, order, last=False) -> WMWrapper:
         """
-        Expands w to the given order and rewrites t_ as gain / gc for the g-domain dsolve.
-        Drop the accuracy label during integration in the gain variable.
+        Solution of f' (n = 1) or f'' - gc² f (dc) / f'' + gc² f (fc) (n = 2) = w through `order`
+        (last: only the terms of that order) with zero initial values, without accuracy label.
         """
-        sub = {t_: gain / self.gc}
-        return w.expand(order).apply(lambda t: t.subs(sub), on_npf=True).with_order(S.Infinity)
+        w = w._parts(order).get(order, WMWrapper(self.processor)) if last else w.expand(order)
+        rad, func = (2 * self.gc)**2, cosh if self.dc else cos
+
+        def solve(e):
+            polys = self.processor.time_polys([e, func(self.gc * t_)], rad)
+            return polys.expr(polys.solve(polys(e), n, t_, self.gc), (t_,))
+        return w.apply(solve, on_npf=True).with_order(S.Infinity)
 
     def _unify(self, x):
         """
@@ -196,18 +206,18 @@ class TWMSolver(WMSolver):
         def _fdf0(n0, mode):
             if n0:
                 if mode == 0:
-                    return PF({_vpk: dsd2(self.gc * t_, dict(), False,
+                    return PF({_vpk: self._homogeneous(False,
                                               S.One, I * self.pm * S.Half / self.gc)})
-                return PF({_vpk: dsd2(self.gc * t_, dict(), self.dc,
+                return PF({_vpk: self._homogeneous(self.dc,
                                           S.One, -I * self.pm * S.Half / self.gc)})
             elif self.dc:
-                return PF({((a_p,), ()): dsd2(self.gc * t_, dict(), True,
+                return PF({((a_p,), ()): self._homogeneous(True,
                                               S.Zero, -I * nlc / self.gc)})
             elif mode == 0:
-                return PF({((a_i,), ()): dsd2(self.gc * t_, dict(), False,
+                return PF({((a_i,), ()): self._homogeneous(False,
                                               S.Zero, -I * nlc / self.gc)})
             else:
-                return PF({((Dagger(a_i),), ()): dsd2(self.gc * t_, dict(), False,
+                return PF({((Dagger(a_i),), ()): self._homogeneous(False,
                                                       S.Zero, -I * nlc / self.gc)})
         self.fdf0 = cache(lambda n0, mode: self._unify(_fdf0(n0, mode)))
 
@@ -230,26 +240,22 @@ class TWMSolver(WMSolver):
         previous = self._get_sol(order - 1)
         p = self.processor
         dc = self.dc
-        # Set the unknown correction to zero. For the weak-field equation the
+        # Set the unknown correction to zero: the equations are linear in it, so that the terms
+        # of order k on the right-hand side alone give it. For the weak-field equation the
         # product before multiplication by chi^2 needs orders through k - 2.
         drive = 0 if dc else 2
         last_sol = tuple(w.with_order(order - int(m == drive or order % 2))
                          for m, w in enumerate(previous))
-        gc_m2 = self.gc**(-2)
         if i & 1:
             s3 = S.NegativeOne if dc else S.One
-            gc2 = Mul(nlc**2, gc_m2)
 
             def _d2ts(mode, b_t, b_f, term1, term2):
-                init = (self._sol[1][mode] if order > 0 else
+                init = (previous[mode] if order > 0 else
                         WMWrapper(p, {b_t: {(None,): self.fdf0(True, mode)},
                                       b_f: {(None,): self.fdf0(False, mode)}}))
                 t1 = -term1 if mode == 0 else term1
                 rhs = p.d_add(t1, -term2, last_sol[mode] @ (s3 * self.nd))
-                w_rhs = self._expand_g(rhs @ gc2, order)
-                sol = w_rhs.apply(lambda t: self._unify(
-                    p.n_simp(dsd2(gain, p.p2s_group(t), dc, subs=self.gc * t_))))
-                return sol + init
+                return self._integrate(rhs @ nlc**2, 2, order, last=True) + init
 
             if dc:
                 pd = last_sol[0].adjoint()
@@ -271,11 +277,7 @@ class TWMSolver(WMSolver):
                 self._sol.append((sol0, sol1, previous[2]))
         else:
             def _d1ts():
-                b = self._sol[0][0] if dc else self._sol[0][2]
-                w_rhs = self._expand_g(self.dd_last * (-I * nlc / self.gc), order)
-                s0 = w_rhs.apply(lambda t: self._unify(
-                    p.n_simp(dsd1(gain, p.p2s_group(t), subs=self.gc * t_))))
-                return s0 + b
+                return self._integrate(self.dd_last * (-I * nlc), 1, order, last=True) + previous[drive]
 
             if dc:
                 self.dd_last = last_sol[1] @ last_sol[2]
@@ -309,7 +311,7 @@ class FWMSolver(WMSolver):
 
     def __init__(self):
         super().__init__(fwm_processor, mismatch=True)
-        self.hpm = I * pm * S.Half - I * nlc * self.nd
+        self.hpm = I * S.Half * (pm - 2 * nlc * self.nd)
         self.gc = S.Half * (self.pm * (-pm + 4 * nlc * self.nd))**S.Half
         nd = self.nd
         self.hamiltonian = WMWrapper(fwm_processor, {
@@ -328,16 +330,12 @@ class FWMSolver(WMSolver):
 
         fwm0_0 = WMWrapper(p, {(None,): PF({((a_p,), ()): S.One})})
         fwm0_1 = WMWrapper(p, {
-            a_s: {(None,): PF({_vpk: dsd2(self.gc * t_, dict(),
-                                              True, S.One, self.hpm / self.gc)})},
-            Dagger(a_i): {(None,): PF({((a_p**2,), ()): dsd2(self.gc * t_, dict(),
-                                                             True, S.Zero, -I * nlc / self.gc)})}
+            a_s: {(None,): PF({_vpk: self._homogeneous(True, S.One, self.hpm / self.gc)})},
+            Dagger(a_i): {(None,): PF({((a_p**2,), ()): self._homogeneous(True, S.Zero, -I * nlc / self.gc)})}
         })
         fwm0_2 = WMWrapper(p, {
-            Dagger(a_s): {(None,): PF({((a_p**2,), ()): dsd2(self.gc * t_, dict(),
-                                                             True, S.Zero, -I * nlc / self.gc)})},
-            a_i: {(None,): PF({_vpk: dsd2(self.gc * t_, dict(),
-                                              True, S.One, self.hpm / self.gc)})}
+            Dagger(a_s): {(None,): PF({((a_p**2,), ()): self._homogeneous(True, S.Zero, -I * nlc / self.gc)})},
+            a_i: {(None,): PF({_vpk: self._homogeneous(True, S.One, self.hpm / self.gc)})}
         })
         leading = (fwm0_0, self._unify(fwm0_1), self._unify(fwm0_2))
         sol_0 = tuple(w.with_order(o) for w, o in zip(leading, self._SOL_ORDERS[1]))
@@ -347,11 +345,8 @@ class FWMSolver(WMSolver):
         xpm_t = sol_0[1] @ sol_0[1].adjoint() + sol_0[2].adjoint() @ sol_0[2]
         dd2 = sol_0[1] @ sol_0[0].adjoint() @ sol_0[2]
 
-        w_rhs = self._expand_g((dd2 + xpm_c + coeff @ xpm_t) @ (-2 * I * nlc / self.gc), 2)
-        s0 = w_rhs.apply(lambda t: self._unify(
-            p.n_simp(dsd1(gain, p.p2s_group(t), subs=self.gc * t_))))
-
-        sol_1 = (fwm0_0 + s0, sol_0[1], sol_0[2])
+        rhs = (dd2 + xpm_c + coeff @ xpm_t) @ (-2 * I * nlc)
+        sol_1 = (fwm0_0 + self._integrate(rhs, 1, 2), sol_0[1], sol_0[2])
         # Each stored solution carries the highest order it applies to (with χ of order 2: the
         # pump has its leading order -1 and its first depletion correction s0 at 1, the next
         # one, not computed, at 3; the weak fields have their leading order 0 and their first

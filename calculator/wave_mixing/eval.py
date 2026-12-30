@@ -1,10 +1,11 @@
 """
 Evaluation of Tab 3 inputs: the saved expressions they refer to (held, or rebuilt from their
-source inputs), input-state assertions with the gain form, cascaded stages and assigned parameter values.
+source inputs), input-state assertions, the gain form, cascaded stages and assigned parameter values.
 """
 from __future__ import annotations
 from dataclasses import replace
-from typing import Any, Dict, List, Optional, Set, Tuple
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from cas_qwm.parametric_multimode import WMWrapper
 from cas_qwm.pattern_perturb.pattern_form import _ps
@@ -21,7 +22,7 @@ from .orders import as_order
 from .parsing import WMEvalContext, build_context, coherent_alpha, parse_input, parse_number
 from .results import WM_VARIABLES, pack_wm, record_result, save_wm_variable, unpack_wm
 
-__all__ = ['ASSERTION_KEYS', 'cascade_config', 'prepare_evaluation', 'apply_assertions', 'evaluate_context',
+__all__ = ['ASSERTION_KEYS', 'cascade_config', 'prepare_evaluation', 'apply_assertions', 'evaluate_context', 'gain_form',
            'replay_assertions', 'assign_values', 'eval_wave_mixing']
 
 # keys of an assertion configuration besides 'order', 'cascade' ({symbol, phases}) and the
@@ -95,7 +96,7 @@ def _bind_saved(ctx: WMEvalContext, named_expressions: List[Dict[str, Any]], see
                 elif ne.get('cascade'):  # its cascaded stage, applied again
                     casc = ne['cascade']
                     w_ne = evaluate_context(replace(ctx, val=w_ne, local_dict=scope, entries=entries),
-                                            int(casc.get('order', 1)), {'cascade': casc})[0]
+                                            int(casc.get('order', 1)), {'cascade': casc})
             except Exception as e:
                 raise ValueError(f"Failed to evaluate named expression '{ne_name or ne_str}': {e}")
         # a value without an accuracy of its own takes the recorded order of the table entry
@@ -161,17 +162,17 @@ def prepare_evaluation(
     return ctx
 
 
-def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], times: Tuple = ()) -> Tuple:
+def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], times: Tuple = ()) -> WMWrapper:
     """
-    Evaluates `val` (parsed in ctx) under the input-state assertions of `cfg` and returns its
-    time and gain representations (val_t, val_g):
+    Evaluates `val` (parsed in ctx) under the input-state assertions of `cfg` as a function of time
+    (see gain_form for the gain):
     - coherent_drive: strong driving field input is in coherent state |alpha>, with the
       amplitude symbol coherent_alpha(ctx)
     - vacuum_signal: signal field (a_1) input is in vacuum |0>
     - vacuum_other_weak: remaining weak field (a_2 if dc else a_0) input is in vacuum |0>
     Without any assertion, the result is expanded to the given order and simplified
-    by product-to-sum grouping of the functions of t and, separately, of each further
-    time variable in `times` (cascaded systems).
+    as a polynomial in the functions of t and of the further time variables in `times`
+    (cascaded systems).
     With ctx.degenerate (single-mode down-conversion, signal = idler = a_1), the value is
     converted to the degenerate single mode first, and either vacuum assertion puts
     the degenerate mode a_1 in vacuum.
@@ -224,7 +225,7 @@ def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], t
         if proc == 'fwm' and not mismatch:
             pm_cohr = 2 * nlc * (Abs(alpha) ** 2)
             val_t = val_t.apply(lambda x: bottom_up(x.subs({s.pm: pm_cohr}), _ps), on_npf=True)
-        return val_t, s.t2g(val_t, mismatch, coherent=True, alpha=alpha)
+        return val_t
 
     ts = tuple(dict.fromkeys((t_, *times)))
 
@@ -232,9 +233,10 @@ def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], t
         if not pf_item:
             return pf_item
         if order >= 0:
-            return pf_item.apply(lambda t: p.p2s(t, ts, simp=p.n_simp))
+            return pf_item.apply(lambda t: p.time_simp(t, ts, rad))
         return pf_item.apply(p.n_simp)
 
+    rad = (2 * s.gc) ** 2 if mismatch else None
     val = val.expand(order)
     if proc == 'fwm' and not mismatch:
         val = s._zq(val)
@@ -243,11 +245,24 @@ def apply_assertions(val, ctx: WMEvalContext, order: int, cfg: Dict[str, Any], t
     val = val.apply(_postprocess_pf)
     if single_mode:
         val = val.assert_mode_number(degenerate=degenerate)
-    return val, s.t2g(val, mismatch)
+    return val
 
 
-def evaluate_context(ctx: WMEvalContext, order: int, cfg: Optional[Dict[str, Any]] = None) -> Tuple[WMWrapper, WMWrapper]:
-    """(time form, gain form) of a parsed input under the assertion configuration cfg (with its cascaded stage)."""
+def gain_form(ctx: WMEvalContext, cfg: Optional[Dict[str, Any]] = None) -> Callable[[WMWrapper], WMWrapper]:
+    """
+    The conversion of the time form of a result (of the assertion configuration cfg) to the gain
+    form: in the gain g of the coherent drive also for expressions of saved expectation values.
+    """
+    alpha, nd = coherent_alpha(ctx), ctx.solver.processor.nd
+
+    def convert(val):
+        coherent = bool(cfg and cfg.get('coherent_drive')) or val.expr.has(alpha) and not val.expr.has(nd)
+        return ctx.solver.t2g(val, mismatch=ctx.mismatch, coherent=coherent, alpha=alpha)
+    return convert
+
+
+def evaluate_context(ctx: WMEvalContext, order: int, cfg: Optional[Dict[str, Any]] = None) -> WMWrapper:
+    """Time form of a parsed input under the assertion configuration cfg (with its cascaded stage)."""
     cfg = cfg or {}
     val, times = ctx.val, ()
     if cfg.get('cascade'):
@@ -265,7 +280,7 @@ def assign_values(val: WMWrapper, subs: Dict[str, str]) -> WMWrapper:
 
 def replay_assertions(ctx: WMEvalContext, cfg: Dict[str, Any]) -> WMWrapper:
     """Asserted expression rebuilt from its source input (ctx.val): its assertions and assigned values applied again."""
-    val_t, _ = evaluate_context(ctx, int(cfg.get('order', 1)), cfg)
+    val_t = evaluate_context(ctx, int(cfg.get('order', 1)), cfg)
     return assign_values(val_t, cfg.get('subs') or {})
 
 
@@ -291,5 +306,6 @@ def eval_wave_mixing(
     """
     ctx = prepare_evaluation(text, order, symbols, operators, named_expressions,
                              process=process, mismatch=mismatch, single_mode=single_mode, degenerate=degenerate)
-    val_t, val_g = evaluate_context(ctx, order, {**(assertions or {}), 'cascade': cascade})
-    return record_result(ctx, val_t, val_g, order, use_gain)
+    cfg = {**(assertions or {}), 'cascade': cascade}
+    val_t = evaluate_context(ctx, order, cfg)
+    return record_result(ctx, val_t, partial(gain_form(ctx, cfg), val_t), order, use_gain)

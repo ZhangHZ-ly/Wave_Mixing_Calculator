@@ -23,7 +23,7 @@ from cas_qwm.parametric_multimode.grouped_evaluation import U, V, Surface, _pack
 from cas_qwm.wm_variables import gain, nlc, t_
 from ...common import display_latex, lru_put, read_srepr
 from ..cascaded import resolve_cascade_phase, resolve_cascade_symbol
-from ..eval import assign_values, cascade_config, evaluate_context, prepare_evaluation
+from ..eval import assign_values, cascade_config, evaluate_context, gain_form, prepare_evaluation
 from ..parsing import coherent_alpha, parse_number
 from ..results import record_result, saved_wrapper
 from .processing import _TAKE, LIMITS
@@ -33,7 +33,7 @@ __all__ = ['plot_assertions', 'plot_parameters', 'plot_data', 'section_data', 'p
 _BASE_MODES = {Symbol('a_0'), Symbol('a_1'), Symbol('a_2')}
 _POINTS_2D, _POINTS_3D = 400, 60
 _C = Dummy('c', real=True)
-# evaluated requests (both forms) and surfaces (for their sections), the latest 8 of each
+# evaluated requests and surfaces (for their sections), the latest 8 of each
 _CACHE: 'OrderedDict[str, Any]' = OrderedDict()
 _SURFACES: 'OrderedDict[str, Surface]' = OrderedDict()
 
@@ -52,7 +52,7 @@ def plot_assertions(req: Dict[str, Any]) -> Dict[str, Any]:
 
 def _evaluated(req: Dict[str, Any]):
     """
-    (context, time form, gain form) of a request under the Plot Output assertions, cached.
+    (context, time form) of a request under the Plot Output assertions, cached.
     """
     key = json.dumps({k: v for k, v in req.items() if k != 'use_gain'}, sort_keys=True, default=str)
     if (hit := _CACHE.get(key)) is not None:
@@ -63,18 +63,18 @@ def _evaluated(req: Dict[str, Any]):
     ops = ctx.val.expr.atoms(BosonOp, FermionOp, BosonPat, FermionPat)
     if any(isinstance(o, (FermionOp, FermionPat)) or o.name not in _BASE_MODES for o in ops):
         raise ValueError('Plot Output accepts only expressions without custom boson / fermion modes')
-    res = (ctx, *evaluate_context(ctx, req['order'], plot_assertions(req)))
+    res = (ctx, evaluate_context(ctx, req['order'], plot_assertions(req)))
     _remember(_CACHE, key, res)
     return res
 
 
 def _expectation(req: Dict[str, Any]):
-    """(expectation value in the form of the request, angle symbols (cascade phases), context, time / gain forms)."""
-    ctx, val_t, val_g = _evaluated(req)
-    expr = (val_g if req.get('use_gain') else val_t).expr
+    """(expectation value in the form of the request, angle symbols (cascade phases), context, time form)."""
+    ctx, val = _evaluated(req)
+    expr = (gain_form(ctx, plot_assertions(req))(val) if req.get('use_gain') else val).expr
     if not expr.is_commutative or expr.atoms(BosonOp, FermionOp, BosonPat, FermionPat):
         raise ValueError('The expectation value still contains operators')
-    return expr, _cascade_symbols(req, ctx)[1], ctx, val_t, val_g
+    return expr, _cascade_symbols(req, ctx)[1], ctx, val
 
 
 def _cascade_symbols(req: Dict[str, Any], ctx) -> Tuple[Any, frozenset]:
@@ -178,7 +178,7 @@ _KEPT_NOTE = ('Saving to the table and the time / gain conversion need the drive
               'and the time (gain) left unassigned.')
 
 
-def _expression(req, ctx, expr, val_t, val_g, singles, rows) -> Dict[str, Any]:
+def _expression(req, ctx, expr, val, singles, rows) -> Dict[str, Any]:
     """
     Expression of the assigned values. With the drive amplitude, the coupling and the time / gain
     unassigned, both forms are recorded for saving to the table as an asserted expression.
@@ -193,14 +193,15 @@ def _expression(req, ctx, expr, val_t, val_g, singles, rows) -> Dict[str, Any]:
     if {coherent_alpha(ctx), nlc, t_, gain} & set(singles):
         return shown()
     texts = {p['key']: p['value'].strip() for p in rows if p['key'] in {str(s) for s in singles}}
-    vt, vg = assign_values(val_t, texts), assign_values(val_g, texts)
+    vt, cfg = assign_values(val, texts), plot_assertions(req)
+    to_gain = gain_form(ctx, cfg)
     try:
         saved_wrapper(vt, ctx.solver, req['order'])
     except ValueError as e:
         return shown(f'The expression cannot be saved: {e}')
     labels = {str(s): display_latex(s, ctx.disp_subs) for s in singles}
-    return {**out, **record_result(ctx, vt, vg, req['order'], bool(req.get('use_gain'))),
-            'savable': True, 'note': '', 'assertion': {**plot_assertions(req), 'subs': texts, 'labels': labels}}
+    return {**out, **record_result(ctx, vt, lambda: assign_values(to_gain(val), texts), req['order'], bool(req.get('use_gain'))),
+            'savable': True, 'note': '', 'assertion': {**cfg, 'subs': texts, 'labels': labels}}
 
 
 def plot_data(req: Dict[str, Any], params: List[Dict[str, Any]], options: Dict[str, Any] = None) -> Dict[str, Any]:
@@ -211,7 +212,7 @@ def plot_data(req: Dict[str, Any], params: List[Dict[str, Any]], options: Dict[s
     plane with component 'reim' / 'absarg'). Labels, components and `options` (title, ytitle,
     component) are passed on.
     """
-    expr, angles, ctx, val_t, val_g = _expectation(req)
+    expr, angles, ctx, val = _expectation(req)
     syms = {str(s): s for s in expr.free_symbols}
     rows = [p for p in params if p['key'] in syms]
     rows += [{'key': k, 'value': ''} for k in sorted(set(syms) - {p['key'] for p in rows})]
@@ -236,7 +237,7 @@ def plot_data(req: Dict[str, Any], params: List[Dict[str, Any]], options: Dict[s
     kind, roles = _roles(kinds, planes, [s in angles for s in sym])
     singles = {s: v for s, k, (pk, v) in zip(sym, kinds, parsed) if k == 'single'}
     if kind == 'expr':
-        return _expression(req, ctx, expr, val_t, val_g, singles, rows)
+        return _expression(req, ctx, expr, val, singles, rows)
     at = {r: i for i, r in roles.items()}
     axes = [None] * len(rows)
     if kind == '2d':

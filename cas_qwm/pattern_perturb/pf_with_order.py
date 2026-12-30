@@ -16,19 +16,13 @@ class OPF:
     _is_opf = True
 
     def __init__(self, pe, dict_repr, order):
-        self._pe, self._revision = pe, pe._revision
+        self.pe = pe
         self.order = sympify(order)
         if self.order.is_finite is not True or not self.order.is_number:
             raise ValueError('Expected a finite perturbation order')
         self.dict_repr = {sympify(o): p for o, p in dict_repr.items()
                           if o <= self.order and (p.table or p.npf)}
         self.lo = min(self.dict_repr, default=S.Infinity)
-
-    @property
-    def pe(self):
-        if self._revision != self._pe._revision:
-            raise ValueError('Order rules changed. Expand the original expression again.')
-        return self._pe
 
     @classmethod
     def from_val(cls, val, pe, order):

@@ -11,7 +11,7 @@ let plotDisplay = 'none';  // 'none' (no result yet) | 'plot' | 'subplot' | 'sta
 let plotStatic = '';       // SVG of a shown subplot object
 let plotCombine = null;    // {objects, check} of the open combination dialog
 let plotExprResult = null; // shown expression; with `savable`, saved to the table as an asserted expression
-let plotResultGain = false, plotResultExp = false, plotResultLatex = '';
+let plotResultGain = false, plotResultForm = '', plotResultLatex = '';
 const plotSelected = new Set();
 
 function loadPlotStore(key, fallback) {
@@ -354,25 +354,25 @@ function setPlotView(mode, html, { current = null, expr = null, svg = '' } = {})
 
 function showPlotExpr(res) {
   plotResultGain = plotUseGain;
-  plotResultExp = false;
+  plotResultForm = '';
   setPlotView('expr', undefined, { expr: { ...res, sourceInput: plotSource().sourceInput } });
   showPlotExprLatex();
 }
 
-// The shown expression: time or gain, optionally exponential; one form only if not savable
+// The shown expression: time or gain, in a display form; one form only if not savable
 async function showPlotExprLatex() {
-  const r = plotExprResult;
+  const r = plotExprResult, useGain = plotResultGain, resForm = plotResultForm;
   const view = document.getElementById('plot-view');
   try {
-    const latex = r.savable ? await resultLatex(r, plotResultGain, plotResultExp) : r.latex;
-    if (r !== plotExprResult) return;  // superseded by a newer result
+    const latex = r.savable ? await resultLatex(r, useGain, resForm) : r.latex;
+    if (r !== plotExprResult || useGain !== plotResultGain || resForm !== plotResultForm) return;  // superseded
     plotResultLatex = latex;
     view.classList.remove('error');
     view.innerHTML = '<div class="plot-expr"></div>';
     const approx = r.numeric && !/^[-+\d.e\s]+$/.test(latex) ? ` \\approx ${r.numeric}` : '';
     renderMath(`\\langle\\cdot\\rangle = ${latex}${approx}`, view.firstChild);
     const form = r.savable ? plotResultGain : plotUseGain;
-    setPlotTag(`Expression${r.numeric ? ' | numeric' : ''} | ${form ? 'gain' : 'time'}${plotResultExp ? ', exponentials' : ''}`,
+    setPlotTag(`Expression${r.numeric ? ' | numeric' : ''} | ${form ? 'gain' : 'time'}${formTagText(plotResultForm)}`,
       'badge-success');
   } catch (err) {
     showToast(err.message, 3000);
@@ -385,8 +385,8 @@ function togglePlotResultGain() {
   showPlotExprLatex();
 }
 
-function togglePlotResultExp() {
-  plotResultExp = !plotResultExp;
+function togglePlotResultForm(form) {
+  plotResultForm = plotResultForm === form ? '' : form;
   updatePlotFooter();
   showPlotExprLatex();
 }
@@ -488,7 +488,7 @@ async function runPlotSection() {
 // ---------------- Plot objects ----------------
 
 // Result actions, shown once there is a result: those of the assertion result for an expression (the
-// time / gain forms, the exponentials and saving to the table only with a savable one), else those of a figure
+// time / gain and display forms and saving to the table only with a savable one), else those of a figure
 function updatePlotFooter() {
   const footer = document.getElementById('plot-footer');
   if (!footer) return;
@@ -498,14 +498,16 @@ function updatePlotFooter() {
   document.getElementById('plot-figure-actions').hidden = expr;
   if (!expr || !plotExprResult) return;
   const { savable, note } = plotExprResult;
+  setFormButtons('plot-result', plotResultForm, plotExprResult);
   const set = (id, text, title) => {
     const btn = document.getElementById(id);
-    btn.textContent = text;
+    if (text) btn.textContent = text;
     btn.disabled = !savable;
     btn.title = savable ? title : note;
   };
   set('plot-result-gain-btn', plotResultGain ? 'Display in terms of time' : 'Display in terms of gain', 'Switch between the time and gain forms');
-  set('plot-result-exp-btn', plotResultExp ? 'Display without exponentials' : 'Display in exponentials', 'Rewrite the functions as exponentials');
+  set('plot-result-sum-btn', '', 'Switch between powers and multiple angles of the functions');
+  set('plot-result-exp-btn', '', 'Rewrite the functions as exponentials');
   set('plot-table-btn', 'Save to Table', 'Save the expression to the Tab 3 table as an asserted expression');
 }
 

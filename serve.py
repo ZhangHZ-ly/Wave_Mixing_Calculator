@@ -27,7 +27,7 @@ from starlette.routing import Route
 ROOT = Path(__file__).resolve().parent
 _SKIP_REQ = {'host', 'content-length', 'connection', 'accept-encoding'}
 _SKIP_RESP = {'content-length', 'connection', 'transfer-encoding', 'content-encoding', 'keep-alive'}
-_BY_RESULT = {'/api/variable/save', '/api/wave_mixing/assert/exp'}
+_BY_RESULT = {'/api/variable/save', '/api/wave_mixing/form'}
 _ALL = {'/api/variables/clear'}
 _IDLE_OWNER = 3600  # seconds after which an address no longer owns its worker
 

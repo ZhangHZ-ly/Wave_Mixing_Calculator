@@ -10,7 +10,6 @@ of its EllipticTail exactly. EllipticExpansion truncates each PF coefficient usi
 and the directional derivatives of the Jacobi functions along the shift.
 """
 from __future__ import annotations
-from copy import copy
 from sympy.core.add import Add
 from sympy.core.function import Function
 from sympy.core.numbers import I, Integer, Rational
@@ -21,9 +20,8 @@ from sympy.matrices import Matrix
 from sympy.polys.domains import QQ
 from ..op_pattern.boson_pattern import BosonNum
 from ..pattern_perturb import PE, PF, OPF
-from ..pattern_perturb.perturb_expander import GenCache
 from .jacobi import jacobi_sn, jacobi_cn, jacobi_dn, jacobi_epsilon
-from .dsolve_lame import m as _m, R, M, mul, red, conj, key, diff_um, evaluate
+from .dsolve_lame import m as _m, R, M, mul, red, conj, diff_um, evaluate
 
 __all__ = ['ls_add', 'ls_mul', 'ls_scale', 'ls_map', 'EllipticTail', 'EllipticAlgebra', 'EllipticExpansion']
 
@@ -47,12 +45,12 @@ def ls_add(*fs):
     return out
 
 
-def ls_mul(f, g, maxp, *, after=None):
+def ls_mul(f, g, maxp):
     """Product of LSeries, truncated at λ^maxp."""
     out = {}
     for p, r in f.items():
         for q, h in g.items():
-            if p + q > maxp or (after is not None and p + q <= after):
+            if p + q > maxp:
                 continue
             v = out.get(p + q, R.zero) + mul(r, h)
             if v:
@@ -92,7 +90,7 @@ _TAIL_IDS = {}
 
 
 def _tail_id(sig, f):
-    k = (sig, tuple(sorted((p, key(r)) for p, r in f.items())))
+    k = (sig, frozenset(f.items()))
     if k not in _TAIL_IDS:
         _TAIL_IDS[k] = len(_TAILS)
         _TAILS.append((sig, dict(f)))
@@ -125,16 +123,7 @@ class EllipticExpansion(PE):
         super().__init__()
         self.alg = alg
         self.update(orders)
-
-    def _caches(self):
-        return *super()._caches(), self.alg._shift_cache, self.alg._ls_cache
-
-    def copy(self, cache=False):
-        new = super().copy(cache)
-        new.alg = copy(self.alg)
-        new.alg._shift_cache = self.alg._shift_cache.copy(cache)
-        new.alg._ls_cache = self.alg._ls_cache.copy(cache)
-        return new
+        self._used.update(self.assumptions)  # alg is built for these orders
 
     def leading_order(self, expr):
         if not expr.is_number and self.alg._match(expr):
@@ -168,6 +157,8 @@ class EllipticExpansion(PE):
         return PF({key: self.alg.tail(f) for key, _, f in self.terms(pf, cap)})
 
     def _sum_pf(self, *terms):
+        if len(terms) == 1:
+            return terms[0]
         # Adding tails at one order can cancel entire pattern keys.
         result = super()._sum_pf(*terms)
         return result.apply(lambda e: self.alg.tail(self.alg.to_ls(e, self.alg._lo(e))) if e.is_Add else e)
@@ -199,8 +190,6 @@ class EllipticAlgebra:
         for k in range(3):
             a, b, c = (QQ.convert(inv[k, i]) for i in range(3))
             self.N.append({p: r for p, r in ((-2, R(a * eps) * M + R(b)), (0, c * _n)) if r})
-        self._shift_cache = GenCache()
-        self._ls_cache = GenCache()
 
     def lshift(self, dN):
         """Number shift dN -> (dL_X, dL_Y, dn)."""
@@ -213,18 +202,18 @@ class EllipticAlgebra:
             return {p: r.compose(_n, _n + dn) if dn else r}
         # Acting on λ^q f, the directional derivative raises q by two.
         # The weak occupation is translated exactly, independently of this derivative.
-        ck = (key(r), p, dLX, dLY)
-        terms = self._shift_cache.get(ck) or (r,)
-        while len(terms) <= K and terms[-1]:
-            k, f = len(terms), terms[-1]
-            q = p + 2 * (k - 1)
-            df = diff_um(f, 0, 1) * (self.eps * dLX - M * dLY)
-            if dLY:
-                df += (_u * diff_um(f, 1, 0) - q * f) * Rational(dLY, 2)
-            terms += (df * Rational(1, k),)
-        self._shift_cache.put(ck, terms)
-        return {p + 2*i: f.compose(_n, _n + dn) if dn else f
-                for i, f in enumerate(terms[:K + 1]) if f}
+        out, f = {}, r
+        for i in range(K + 1):
+            if i:
+                q = p + 2 * (i - 1)
+                df = diff_um(f, 0, 1) * (self.eps * dLX - M * dLY)
+                if dLY:
+                    df += (_u * diff_um(f, 1, 0) - q * f) * Rational(dLY, 2)
+                f = df * Rational(1, i)
+            if not f:
+                break
+            out[p + 2*i] = f.compose(_n, _n + dn) if dn else f
+        return out
 
     def shift(self, f, dN, maxp):
         """f(N + dN), truncated at λ^maxp."""
@@ -284,46 +273,24 @@ class EllipticAlgebra:
 
     def to_ls(self, e, maxp):
         """LSeries of a recognized expression, truncated at λ^maxp."""
-        previous = self._ls_cache.get(e)
-        if previous is not None:
-            limit, series = previous
-            if limit >= maxp:
-                return series if limit == maxp else {p: r for p, r in series.items() if p <= maxp}
         if e.is_number:
             re, im = e.as_real_imag()
             r = R(QQ.convert(re)) + R(QQ.convert(im)) * _j
-            res = {0: r} if r and maxp >= 0 else {}
-        elif isinstance(e, EllipticTail):
-            f = _TAILS[int(e.args[0])][1]
+            return {0: r} if r and maxp >= 0 else {}
+        if isinstance(e, EllipticTail):
             dN = tuple(int(x - n0) for x, n0 in zip(e.args[1:], self.nops))
-            res = self.shift(f, dN, maxp)
-        elif isinstance(e, BosonNum):
-            res = {p: v for p, v in self.N[self.nmode[e]].items() if p <= maxp}
-        elif e.is_Add:
-            parts = [self.to_ls(x, maxp) for x in e.args]
-            if previous is None:
-                res = ls_add(*parts)
-            else:
-                res = series | ls_add(*({p: r for p, r in f.items() if p > limit} for f in parts))
-        else:
-            fs = e.args if e.is_Mul else (e.base,) * int(e.exp)
-            los = [self._lo(x) for x in fs]
-            tot = sum(los)
-            if not fs:
-                return {0: R.one} if maxp >= 0 else {}
-            rest = tot - los[0]
-            res = self.to_ls(fs[0], maxp - rest)
-            for i in range(1, len(fs)):
-                rest -= los[i]
-                other = self.to_ls(fs[i], maxp - tot + los[i])
-                if previous is not None and i == len(fs) - 1:
-                    # Only the final product has the same powers as the cached series.
-                    res = series | ls_mul(res, other, maxp, after=limit)
-                else:
-                    res = ls_mul(res, other, maxp - rest)
-                if not res:
-                    break
-        self._ls_cache.put(e, (maxp, res))
+            return self.shift(_TAILS[int(e.args[0])][1], dN, maxp)
+        if isinstance(e, BosonNum):
+            return {p: v for p, v in self.N[self.nmode[e]].items() if p <= maxp}
+        if e.is_Add:
+            return ls_add(*(self.to_ls(x, maxp) for x in e.args))
+        # every factor is needed through the same relative order
+        rel = maxp - self._lo(e)
+        res, lo = {0: R.one}, 0
+        for x in e.args if e.is_Mul else (e.base,) * int(e.exp):
+            p = self._lo(x)
+            lo += p
+            res = ls_mul(res, self.to_ls(x, p + rel), lo + rel)
         return res
 
     def _match(self, e):

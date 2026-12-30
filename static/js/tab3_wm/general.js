@@ -47,7 +47,8 @@ function updateWmModeTag() {
   const curProcess = getWmProcess();
   const procText = { twm_fc: 'Frequency Conversion / State Transfer', fwm: 'Four-Wave Mixing' }[curProcess] || 'Down-conversion';
   const mismatchText = wmMismatchLabel(curProcess, getWmMismatch());
-  const gainText = wmUseGain ? 'gain (g)' : 'time (t)';
+  setFormButtons('wm', wmForm, cachedWmResult);
+  const gainText = (wmUseGain ? 'gain (g)' : 'time (t)') + formTagText(wmForm);
   const cascadeSym = getWmCascadeSymbol();
   let cascadeText = '';
   if (cascadeSym !== null) {
@@ -134,21 +135,34 @@ async function ensureCascadeSymbol(cascade) {
 // TAB 3: Wave Mixing (WM) Operator Evolution
 // ----------------------------------------------------
 let wmUseGain = false;
+let wmForm = '';  // display form of the result: '' (as calculated) | 'sum' (product-to-sum)
 
 // LaTeX of a cached time/gain result in the requested representation
 function pickResultLatex(result, useGain) {
   return useGain ? (result.latex_g || result.latex) : (result.latex_t || result.latex);
 }
 
-// LaTeX of a result in the time or gain form, optionally with exponentials (fetched once from the
-// backend by the result id)
-async function resultLatex(r, useGain, useExp) {
-  if (!useExp) return pickResultLatex(r, useGain);
-  const key = useGain ? 'latex_g_exp' : 'latex_t_exp';
+// LaTeX of a result in the time or gain form and in a display form ('' as calculated, 'sum'
+// product-to-sum, 'exp' exponentials), fetched once from the backend by the result id
+async function resultLatex(r, useGain, form) {
+  if (!form) return pickResultLatex(r, useGain);
+  const key = `latex_${useGain ? 'g' : 't'}_${form}`;
   if (!r[key]) {
-    r[key] = (await postJson('/api/wave_mixing/assert/exp', { result_id: r.result_id, use_gain: useGain }, 'Exponential form failed')).latex;
+    r[key] = (await postJson('/api/wave_mixing/form', { result_id: r.result_id, form, use_gain: useGain }, 'Conversion failed')).latex;
   }
   return r[key];
+}
+
+const formTagText = form => ({ sum: ', product-to-sum', exp: ', exponentials' }[form] || '');
+
+// Labels of the display-form buttons (`<prefix>-sum-btn`, and `<prefix>-exp-btn` if present), named
+// after the functions of the shown result, else of the selected process
+function setFormButtons(prefix, form, result) {
+  const funcs = ((result && result.process) || getWmProcess()) === 'twm_fc' ? 'trigonometric' : 'hyperbolic';
+  const sum = document.getElementById(`${prefix}-sum-btn`);
+  if (sum) sum.textContent = `${form === 'sum' ? 'Expand multiples' : 'Product-to-sum'} in ${funcs} functions`;
+  const exp = document.getElementById(`${prefix}-exp-btn`);
+  if (exp) exp.textContent = form === 'exp' ? 'Display without exponentials' : 'Display in exponentials';
 }
 
 function setGainToggleLabel(btnId, useGain) {
@@ -160,9 +174,25 @@ function toggleWmGainDisplay() {
   wmUseGain = !wmUseGain;
   setGainToggleLabel('wm-gain-toggle-btn', wmUseGain);
   onWmPresetChange();
-  if (cachedWmResult) {
-    currentWmLatex = pickResultLatex(cachedWmResult, wmUseGain);
-    showOutputLatex(document.getElementById('wm-output'), currentWmLatex);
+  if (cachedWmResult) showWmResult();
+}
+
+function toggleWmSumDisplay() {
+  wmForm = wmForm ? '' : 'sum';
+  updateWmModeTag();
+  if (cachedWmResult) showWmResult();
+}
+
+async function showWmResult() {
+  const output = document.getElementById('wm-output');
+  const r = cachedWmResult, useGain = wmUseGain, form = wmForm;
+  try {
+    const latex = await resultLatex(r, useGain, form);
+    if (r !== cachedWmResult || useGain !== wmUseGain || form !== wmForm) return;  // superseded
+    currentWmLatex = latex;
+    showOutputLatex(output, latex);
+  } catch (err) {
+    showOutputError(output, err.message);
   }
 }
 
@@ -349,8 +379,8 @@ async function runWm() {
 
     updateCachedSolLen(ctx, data.sol_len);
     notifyLoweredOrder(ctx, data.order, data.warnings);
-    currentWmLatex = pickResultLatex(data, wmUseGain);
-    showOutputLatex(output, currentWmLatex);
+    await showWmResult();
+    updateWmModeTag();
   } catch (err) {
     showOutputError(output, err.message);
   }

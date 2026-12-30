@@ -77,7 +77,7 @@ The result is the total signal photon number $n_m \sinh^2 g$, $g = \chi t|\alpha
 >>> a0, a1, a2 = s.get_sol(1)
 >>> n0 = (a0.adjoint() @ a0).eval_vacuum(['a_1', 'a_2']).eval_coherent(1).expr
 >>> n0
--n_m*cosh(2*_t*χ*Abs(alpha_0))/2 + n_m/2 + Abs(alpha_0)**2
+-n_m*sinh(_t*χ*Abs(alpha_0))**2 + Abs(alpha_0)**2
 >>> n0.subs({nm: 1, alpha_0: 20, nlc: Rational(1, 100), t_: 5}).evalf()     # 400 - sinh(1)**2
 398.618902154458
 >>> ops, lay = s.processor.init_ops, Layout(s.processor, (None, 0))
@@ -96,7 +96,7 @@ The package is organised in three layers; each layer only depends on the ones ab
 |---|---|---|
 | 1 | `cas_qwm.op_pattern` | Single-mode operator patterns (`BosonPat`, `FermionPat`), number operators (`BosonNum`), number shifts and commutators. |
 | 2 | `cas_qwm.pattern_perturb` | Pattern-form reordering (`pf`), the `PF` algebra, perturbative expansion (`PE`). |
-| 3 | `cas_qwm.parametric_multimode` | The `sym_sol_wrapped` subpackage: multimode operators, wave-mixing processors (`WMProcessor`), solvers (`TWMSolver`, `FWMSolver`) and the `WMWrapper` algebra, re-exported by `parametric_multimode` together with the ODE helpers (`dsolve_pm1`, `dsolve_pm2`, `p2s`); the `numeric` subpackage for the exact numerical evolution of given states; the experimental `high_depletion` subpackage (loaded on first use). |
+| 3 | `cas_qwm.parametric_multimode` | The `sym_sol_wrapped` subpackage: multimode operators, wave-mixing processors (`WMProcessor`), solvers (`TWMSolver`, `FWMSolver`) and the `WMWrapper` algebra, re-exported by `parametric_multimode` together with the ODE helpers (`TimePolys`, `p2s`, `dsolve_pm1`, `dsolve_pm2`); the `numeric` subpackage for the exact numerical evolution of given states; the experimental `high_depletion` subpackage (loaded on first use). |
 | – | `cas_qwm.jacobi`, `cas_qwm.twm_dual_stimulated` | Jacobi functions, the Lamé solver and the expansion of shifted `PF` coefficients by operator key. `TWMDualSolver` applies them to single-mode three-wave mixing with two strong inputs. |
 | – | `cas_qwm.opo`, `cas_qwm.schwinger` | Adjoint Lindbladian on normally ordered symbols and the OPO steady state (`AdjointLindblad`, `stationary_moments`, `OPO`); collective spins in Schwinger bosons (`Schwinger`). |
 

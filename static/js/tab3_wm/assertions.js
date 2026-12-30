@@ -2,7 +2,7 @@
 // tab3_wm/assertions.js - Tab 3 input-state assertions and the coherent seeding row
 // ====================================================
 let assertUseGain = false;
-let assertUseExp = false;
+let assertForm = '';  // display form of the result: '' (as calculated) | 'sum' (product-to-sum) | 'exp'
 let currentAssertLatex = '';
 let cachedAssertResult = null;
 
@@ -160,6 +160,7 @@ function updateSeedControls() {
 }
 
 function updateAssertModeTag() {
+  setFormButtons('assert', assertForm, cachedAssertResult);
   const curProcess = getWmProcess();
   const isMismatch = getWmMismatch();
   const orderVal = getWmOrderValue();
@@ -179,7 +180,7 @@ function updateAssertModeTag() {
     const mismatchText = (curProcess === 'fwm')
       ? `Δk ${rel} 2χ${chkDrive ? '|α₀|²' : 'N₀'}`
       : `Δk ${rel} 0`;
-    const gainText = (assertUseGain ? 'gain (g)' : 'time (t)') + (assertUseExp ? ', exponentials' : '');
+    const gainText = (assertUseGain ? 'gain (g)' : 'time (t)') + formTagText(assertForm);
     const modeText = cachedAssertResult.single_mode === undefined ? wmModeText()
       : wmModeText(cachedAssertResult.single_mode, cachedAssertResult.degenerate === true);
     setBadge('assert-mode-tag', `${condStr} | ${procText} | ${mismatchText} | order=${orderVal} | ${gainText} | ${modeText}`, 'badge-success');
@@ -221,10 +222,10 @@ function assertionMixReason(e) {
 
 async function showAssertResult() {
   const output = document.getElementById('assert-output');
-  const r = cachedAssertResult;
+  const r = cachedAssertResult, useGain = assertUseGain, form = assertForm;
   try {
-    const latex = await resultLatex(r, assertUseGain, assertUseExp);
-    if (r !== cachedAssertResult) return;  // superseded by a newer result
+    const latex = await resultLatex(r, useGain, form);
+    if (r !== cachedAssertResult || useGain !== assertUseGain || form !== assertForm) return;  // superseded
     currentAssertLatex = latex;
     showOutputLatex(output, latex);
   } catch (err) {
@@ -239,10 +240,9 @@ function toggleAssertGainDisplay() {
   if (cachedAssertResult) showAssertResult();
 }
 
-function toggleAssertExpDisplay() {
-  assertUseExp = !assertUseExp;
-  const btn = document.getElementById('assert-exp-toggle-btn');
-  if (btn) btn.textContent = assertUseExp ? 'Display without exponentials' : 'Display in exponentials';
+// Switches the display form ('sum' or 'exp') on, or back to the result as calculated
+function toggleAssertForm(form) {
+  assertForm = assertForm === form ? '' : form;
   updateAssertModeTag();
   if (cachedAssertResult) showAssertResult();
 }

@@ -43,7 +43,7 @@ from ..common import (
 )
 from .entries import (
     AMPLITUDES, EVOLVED_KEYS, INITIAL_KEYS, _PRESET_DISPLAYS, builtin_symbol_key, drive_alpha, entry_key,
-    get_wm_solver, is_custom_op, saved_entries, table_entries, table_symbol,
+    SOLVERS, get_wm_solver, is_custom_op, saved_entries, table_entries, table_symbol,
 )
 from .orders import as_order, analyze_expression_terms
 
@@ -71,8 +71,10 @@ def validate_input_identifiers(expr_str: str, local_dict: dict):
 
 
 # order of every object of the table entries, the same for all requests (an object keeps one order;
-# the frontend gives an object of another order another object id)
+# the frontend gives an object of another order another object id), the latest used last; beyond
+# _MAX_OBJECTS the older half is dropped, also from the expanders of all solvers (except the preset objects)
 _ORDERS: Dict[Any, Any] = {}
+_MAX_OBJECTS = 4096
 _ORDERS_LOCK = threading.Lock()
 
 
@@ -80,12 +82,22 @@ def register_orders(p, orders: Dict[Any, Any]) -> None:
     """Enters the orders of objects in the shared expander of the processor `p` (ValueError if an object had another order)."""
     with _ORDERS_LOCK:
         for obj, v in orders.items():
-            if (known := _ORDERS.setdefault(obj, v)) != v:
+            if (known := _ORDERS.get(obj, v)) != v:
                 raise ValueError(f"'{obj}' is used with the order {known} elsewhere: an object keeps its order, "
                                  f"give an entry of another order another object id.")
+            _ORDERS.pop(obj, None)
+            _ORDERS[obj] = v
+        if len(_ORDERS) > _MAX_OBJECTS:
+            preset = {k for s in SOLVERS for k in s.processor.base_orders}
+            old = [obj for obj in list(_ORDERS)[:-_MAX_OBJECTS // 2]
+                   if obj not in orders and (obj.name if isinstance(obj, BosonOp) else obj) not in preset]
+            for obj in old:
+                del _ORDERS[obj]
+            for s in SOLVERS:
+                s.processor.pe.discard(*old)
         new = {obj: v for obj, v in orders.items() if v != 0 and p.pe.assumptions.get(obj) != v}
         if new:
-            p.pe.update(new, keep_cache=True)
+            p.pe.update(new)
 
 
 @dataclass

@@ -15,8 +15,8 @@ function exampleCheckpoint(tab) {
   const workspace = activeWorkspace;
   const pf = [currentPfLatex, currentPfSourceInput, currentPfResultId, currentPfRemainderLatex];
   const wm = [cachedWmResult, currentWmLatex, cachedAssertResult, currentAssertLatex,
-    wmUseGain, assertUseGain, assertUseExp, plotUseGain, plotParams, plotCurrent,
-    plotDisplay, plotStatic, plotExprResult, plotResultGain, plotResultExp, plotResultLatex];
+    wmUseGain, assertUseGain, wmForm, assertForm, plotUseGain, plotParams, plotCurrent,
+    plotDisplay, plotStatic, plotExprResult, plotResultGain, plotResultForm, plotResultLatex];
   const tables = tab === 'tab-wm' ? structuredClone([wmTableItems, wmTableDefs, cachedSolverSolLens])
     : tab === 'tab-pf' ? structuredClone([tableItems, tableDefs]) : null;
   const plots = tab === 'tab-wm' && {
@@ -73,8 +73,8 @@ function exampleCheckpoint(tab) {
       if (tab === 'tab-wm') {
         [wmTableItems, wmTableDefs, cachedSolverSolLens] = tables;
         [cachedWmResult, currentWmLatex, cachedAssertResult, currentAssertLatex,
-          wmUseGain, assertUseGain, assertUseExp, plotUseGain, plotParams, plotCurrent,
-          plotDisplay, plotStatic, plotExprResult, plotResultGain, plotResultExp, plotResultLatex] = wm;
+          wmUseGain, assertUseGain, wmForm, assertForm, plotUseGain, plotParams, plotCurrent,
+          plotDisplay, plotStatic, plotExprResult, plotResultGain, plotResultForm, plotResultLatex] = wm;
         plotObjects = plots.objects;
         plotSubplot = plots.subplot;
         Object.assign(plotAssignments, plots.assignments);

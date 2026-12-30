@@ -39,17 +39,15 @@ __all__ = ['PE', 'perturb_rec', 'poly_perm']
 warnings.simplefilter("once", FutureWarning)
 @lru_cache(maxsize=32)
 def _taylor_variables(n):
-    # Stable dummy arguments let different number shifts reuse the same derivatives.
+    # stable dummy arguments
     return tuple(Dummy() for _ in range(n))
 
 
 class DerivCache:
     """
-    Cache for diff(f) per variable.
-    Automatically handles one-variable-at-a-time growth along 'grow_index'.
+    Cache for diff(f) per variable, for the time of one expansion.
     """
-    def __init__(self, f, xs, lim=None, shared=None):
-        self.shared = shared
+    def __init__(self, f, xs, lim=None):
         self.f = f
         self.xs = tuple(xs)
         if not self.xs:
@@ -79,16 +77,10 @@ class DerivCache:
             raise ValueError('Exceeds the maximal order limit')
         if orders in self.cache:
             return self.cache[orders]
-        key = self.f, self.xs, orders
-        expr = self.shared.get(key) if self.shared is not None else None
-        if expr is None:
-            if i is None or orders[i] == 0:
-                i = next(j for j in range(self.dim - 1, -1, -1) if orders[j] > 0)
-            prev = (*orders[:i], orders[i] - 1, *orders[i+1:])
-            expr = diff(self.get(prev, i, **kwargs), self.xs[i], **kwargs)
-            if self.shared is not None:
-                self.shared.put(key, expr)
-        self.cache[orders] = expr
+        if i is None or orders[i] == 0:
+            i = next(j for j in range(self.dim - 1, -1, -1) if orders[j] > 0)
+        prev = (*orders[:i], orders[i] - 1, *orders[i+1:])
+        expr = self.cache[orders] = diff(self.get(prev, i, **kwargs), self.xs[i], **kwargs)
         return expr
 
     def release(self, orders, i):
@@ -281,7 +273,7 @@ def poly_perm(ts, _comm=None, _is_comm=None, _is_num=None,
         )
     return coeffs[0] if len(coeffs) == 1 else _mul(coeffs)
 
-def perturb_rec(_comm=None, _is_comm=None, _is_num=None, _derivatives=None,
+def perturb_rec(_comm=None, _is_comm=None, _is_num=None,
                 _add=Add, _mul=None, _pow=None, **hints):
     """
     Decorator factory that unifies multivariable perturbation recursion and Taylor expansions
@@ -361,7 +353,7 @@ def perturb_rec(_comm=None, _is_comm=None, _is_num=None, _derivatives=None,
                 dfc = None
             else:
                 l = len(xs)
-                dfc = DerivCache(f, xs, shared=_derivatives) if f is not None else None
+                dfc = DerivCache(f, xs) if f is not None else None
             ao = sorted(ao, key=lambda item: (item[0], item[1]))
             dim = len(ao)
             min_i = {i for i in range(dim) if i == 0 or ao[i][0] != ao[i - 1][0]}
@@ -447,11 +439,14 @@ class PE:
     order of -1: >> 1, cancels one order of perturbation
     order of oo (S.Infinity): pure zero
 
+    An order is fixed once an expansion has used it, also as the default 0: entries can be added
+    later, but not changed, so that caches and OPFs never go stale. Use a copy for other orders
+    and `discard` for objects no longer needed.
     """
     exclude = frozenset({Add, Mul, Pow, conjugate, Abs,
                         Integral, Sum, Derivative, Subs,
                         Commutator, AntiCommutator, UidCommutator})
-    __slots__ = ('assumptions', 'rc', 'rs', 'rp', '_lo_cache', '_local', '_ex_cache', '_pf_cache', '_derivatives', '_revision')
+    __slots__ = ('assumptions', 'rc', 'rs', 'rp', '_lo_cache', '_local', '_ex_cache', '_pf_cache', '_used')
 
     def __init__(self, assumptions=None, cache_cap=1 << 14, cache_rotate=True):
         # plain dict (faster than a sympy Dict) with sympified keys and values
@@ -462,15 +457,15 @@ class PE:
         self.rc = {FermionPat}
         self.rs = {Symbol}
         self.rp = {BosonPat: ('name', lambda p: Add(*p.exps))}
-        self._revision = 0
+        # modes, symbols and types whose order rule has been used
+        self._used = set()
         self._lo_cache = GenCache(cache_cap, cache_rotate)
         self._local = threading.local()
         self._ex_cache = GenCache(cache_cap, cache_rotate)
         self._pf_cache = GenCache(cache_cap, cache_rotate)
-        self._derivatives = GenCache(cache_cap, cache_rotate)
 
     def _caches(self):
-        return self._lo_cache, self._ex_cache, self._pf_cache, self._derivatives
+        return self._lo_cache, self._ex_cache, self._pf_cache
 
     @property
     def cache_cap(self):
@@ -528,8 +523,8 @@ class PE:
         if t in self.exclude or issubclass(t, Function):
             warnings.warn('Type excluded from registration')
             return
-        self._revision += 1
-        self.clear_cache()
+        if any(issubclass(u, t) if isinstance(u, type) else isinstance(u, t) for u in tuple(self._used)):
+            raise ValueError(f'The order rule of {t.__name__} is already in use')
         if cancel:
             self.rc.discard(t)
             self.rs.discard(t)
@@ -544,40 +539,53 @@ class PE:
             case 'p':
                 self.rp[t] = (id, fh)
 
-    def update(self, orders: dict | None = None, clear: bool = False, keep_cache: bool = False):
+    def _entry(self, k):
+        """Key of the entry of k and the multiple of its order k has: its mode and total exponent for a pattern."""
+        k = sympify(k)
+        if isinstance(k, tuple(self.rp)):
+            id, fh = self.rp[next(t for t in self.rp if isinstance(k, t))]
+            return getattr(k, id), fh(k)
+        return k, S.One
+
+    def update(self, orders: dict | None = None, clear: bool = False):
         """
-        Update assumptions with custom symbol/mode orders (an order of 0 removes the entry).
-        If clear is True, all previous assumptions are dropped first, so that only `orders`
-        remain; registered types are kept. A change clears the caches; with keep_cache, entries
-        of objects not listed before do not (for objects not expanded yet). The assumptions dict
-        is replaced, not changed, so that expansions running meanwhile are not disturbed.
+        Set the orders of symbols / modes (an order of 0 removes the entry), with clear=True after
+        dropping all previous ones; registered types are kept. An order in use cannot change
+        (ValueError): update a copy instead. The assumptions dict is replaced, not changed, so
+        that expansions running meanwhile are not disturbed.
         """
         old = self.assumptions
         assumptions = {} if clear else dict(old)
-        clr = clear and bool(old)
-        if orders:
-            for k, v in orders.items():
-                if v is not None:
-                    k, v = sympify(k), sympify(v)
-                    if isinstance(k, tuple(self.rp)):
-                        # pattern key: its mode gets the order per unit total exponent
-                        id, fh = self.rp[next(t for t in self.rp if isinstance(k, t))]
-                        k, v = getattr(k, id), v / fh(k)
-                    if assumptions.get(k, 0) != v and (not keep_cache or k in old):
-                        clr = True
-                    if v == 0:
-                        assumptions.pop(k, None)
-                    else:
-                        assumptions[k] = v
+        for k, v in (orders or {}).items():
+            if v is None:
+                continue
+            k, n = self._entry(k)
+            v = sympify(v) / n
+            if v == 0:
+                assumptions.pop(k, None)
+            else:
+                assumptions[k] = v
+        fixed = [k for k in {**old, **assumptions} if k in self._used and old.get(k, 0) != assumptions.get(k, 0)]
+        if fixed:
+            raise ValueError(f'The order of {", ".join(map(str, fixed))} is already in use. '
+                             f'Set other orders on a copy of the expander')
         self.assumptions = assumptions
-        if clr:
-            self._revision += 1
-            self.clear_cache()
-    
+
+    def discard(self, *keys):
+        """
+        Removes the entries of symbols / modes also if their orders are in use, and drops the caches:
+        for objects no longer needed. Expansions and OPFs with these objects must not be used further.
+        """
+        keys = {self._entry(k)[0] for k in keys}
+        self.assumptions = {k: v for k, v in self.assumptions.items() if k not in keys}
+        self._used -= keys
+        self.clear_cache()
+
     def copy(self, cache=False):
         """
         Returns a copy of the current instance.
-        If cache == True, also copies the caches of leading orders and expansions.
+        If cache == True, also copies the caches of leading orders and expansions;
+        otherwise all orders of the copy can be changed.
         """
         # Keep subclass-specific expansion rules, but isolate mutable PE state.
         new = copy.copy(self)
@@ -589,7 +597,7 @@ class PE:
         new._lo_cache = self._lo_cache.copy(cache)
         new._ex_cache = self._ex_cache.copy(cache)
         new._pf_cache = self._pf_cache.copy(cache)
-        new._derivatives = self._derivatives.copy(cache)
+        new._used = self._used.copy() if cache else set()
         return new
 
     def leading_order(self, expr):
@@ -609,8 +617,10 @@ class PE:
             le, oe = self.leading_order(expr.args[0])
             return expr.func(le), oe
         if isinstance(expr, tuple(self.rc)):
+            self._used.add(type(expr))
             return expr, S.Zero
         if isinstance(expr, tuple(self.rs)):
+            self._used.add(expr)
             if expr in self.assumptions:
                 return expr, self.assumptions[expr]
             if expr in self._subs_cache:
@@ -618,8 +628,9 @@ class PE:
             return expr, S.Zero
         if isinstance(expr, tuple(self.rp)):
             id, fh = self.rp[next(t for t in self.rp if isinstance(expr, t))]
-            eid = getattr(expr, id)
-            if (o := self.assumptions.get(sympify(eid), S.Zero)) != 0:
+            eid = sympify(getattr(expr, id))
+            self._used.update((eid, type(expr)))
+            if (o := self.assumptions.get(eid, S.Zero)) != 0:
                 return expr, fh(expr) * o
             return expr, S.Zero
         if (r := self._lo_cache.get(expr)) is not None:
@@ -707,6 +718,7 @@ class PE:
             else:
                 raise ValueError('Nonzero order in the exponent')
         else:
+            self._used.add(type(expr))
             warnings.warn('Unable to determine the leading order', FutureWarning)
             return expr, S.Zero
 
@@ -722,9 +734,16 @@ class PE:
         """
         if kwargs or self._subs_cache:
             return self._expand_expr(expr, n, **kwargs)
-        if (terms := self._ex_cache.get((expr, n))) is None:
+        n = sympify(n)
+        if not n.is_number or n.is_infinite:
+            raise ValueError('Expect identified finite order')
+        entry = self._ex_cache.get(expr)
+        limit, terms = entry if entry is not None else (None, ())
+        if limit is None or limit < n:
             terms = tuple(self._expand_expr(expr, n))
-            self._ex_cache.put((expr, n), terms)
+            self._ex_cache.put(expr, (n, terms))
+        elif limit > n:
+            return ((t, o) for t, o in terms if o <= n)
         return iter(terms)
 
     def _expand_expr(self, expr, n, **kwargs):
@@ -803,7 +822,7 @@ class PE:
                 return
             d = {}
             n_new = n - m * lo
-            for t, o in self.expand_expr(expr.base, n_new):
+            for t, o in self.expand_expr(expr.base, lo + n_new):
                 if o == lo:
                     continue
                 o -= lo
@@ -902,7 +921,7 @@ class PE:
                 subs_a0 = dict(zip(d0, a0))
                 f_arg = expr.func(*d0)
 
-                @perturb_rec(_derivatives=None if kwargs else self._derivatives, **kwargs)
+                @perturb_rec(**kwargs)
                 def term(df):
                     return df.subs(subs_a0)
             else:
@@ -1093,7 +1112,7 @@ class PE:
                     if od != ol:
                         perturb_list.append((j, od - ol, td))
 
-            @perturb_rec(_derivatives=self._derivatives, _comm=lambda *_: False,
+            @perturb_rec(_comm=lambda *_: False,
                          _is_comm = lambda d: getattr(d.as_scalar, 'is_commutative', False),
                          _is_num = lambda d: bool(d.as_scalar),
                          _add=add, _mul=lambda args: reduce(mul, args), independent=True)
@@ -1106,7 +1125,11 @@ class PE:
 
         return terms, acc
 
-    def _cohr_register(self, cohr_dict: dict) -> dict:
+    def _cohr_register(self, cohr_dict: dict) -> tuple:
+        """
+        (expander, {mode: amplitude}) with the orders of the coherent modes and amplitudes set:
+        this expander, or a copy if they are in use with other orders.
+        """
         cohr_dict = {sympify(getattr(k, 'name', k)): sympify(v) for k, v in cohr_dict.items()}
         orders = {}
         for mode, alpha in cohr_dict.items():
@@ -1115,8 +1138,13 @@ class PE:
             orders[mode] = order
             if isinstance(alpha, Symbol):
                 orders[alpha] = order
-        self.update(orders)
-        return cohr_dict
+        pe = self
+        try:
+            pe.update(orders)
+        except ValueError:
+            pe = self.copy()
+            pe.update(orders)
+        return pe, cohr_dict
 
     def cohr_avr(self, expr, cohr_dict, n, **kwargs):
         """
@@ -1128,7 +1156,7 @@ class PE:
         :param n: Perturbative order cutoff.
         """
         n = sympify(n)
-        cohr_dict = self._cohr_register(cohr_dict)
+        pe, cohr_dict = self._cohr_register(cohr_dict)
 
         Ns = []
         subs_dict = {}
@@ -1137,14 +1165,14 @@ class PE:
             if isinstance(bn, BosonNum) and bn.name in cohr_dict and bn not in Ns:
                 Ns.append(bn)
                 subs_dict[bn] = Pow(Abs(cohr_dict[bn.name]), 2)
-                weights.append(-2 * self.assumptions[bn.name])
+                weights.append(-2 * pe.assumptions[bn.name])
             return bn
         bottom_up(expr, _reg)
 
         if not Ns:
-            yield from self.expand_expr(expr, n, **kwargs)
+            yield from pe.expand_expr(expr, n, **kwargs)
             return
-        lo_base = self.leading_order(expr)[1]
+        lo_base = pe.leading_order(expr)[1]
         if lo_base is S.Infinity:
             return
         rem_budget = n - lo_base
@@ -1160,7 +1188,7 @@ class PE:
                 cat = Mul(*coeff_list) * dfc.get(tuple(deriv_orders), last_nz, **kwargs)
                 if cat is S.Zero or cat == 0:
                     return
-                for t, ot in self.expand_expr(cat, n, **kwargs):
+                for t, ot in pe.expand_expr(cat, n, **kwargs):
                     yield t.subs(subs_dict), ot
                 return
 
@@ -1193,7 +1221,7 @@ class PE:
         :return: Evaluated and expanded PatternForm.
         """
         n = sympify(n)
-        cohr_dict = self._cohr_register(cohr_dict)
+        pe, cohr_dict = self._cohr_register(cohr_dict)
 
         ntl = defaultdict(list)
         for (bs, fs), tail in p.table.items():
@@ -1203,7 +1231,7 @@ class PE:
                 bn = b.name
                 if bn in cohr_dict:
                     exponent = b.exps[0]
-                    rest_order -= exponent * self.assumptions[bn]
+                    rest_order -= exponent * pe.assumptions[bn]
                     if b.args[1]:
                         tail = NumShift(tail, -1, b).doit() * cohr_dict[bn] ** exponent
                     else:
@@ -1213,9 +1241,9 @@ class PE:
             ntl[(tuple(bs_rest), fs)].append(tail)
 
         new_table = {}
-        new_npf = Add(*(t[0] for t in self.cohr_avr(p.npf, cohr_dict, n, **kwargs)))
+        new_npf = Add(*(t[0] for t in pe.cohr_avr(p.npf, cohr_dict, n, **kwargs)))
         for k, v in ntl.items():
-            new_table[k] = Add(*(t[0] for t in self.cohr_avr(Add(*v), cohr_dict, n, **kwargs)))
+            new_table[k] = Add(*(t[0] for t in pe.cohr_avr(Add(*v), cohr_dict, n, **kwargs)))
         clean_table = {k: v for k, v in new_table.items() if v != 0}
         return PF(clean_table, new_npf) if (clean_table or new_npf != 0) else PF()
 

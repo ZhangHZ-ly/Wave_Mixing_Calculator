@@ -1,424 +1,327 @@
+"""
+Time dependence of the perturbative wave-mixing solutions as polynomials in x, s = sinh(x) (sin(x)) and
+c = cosh(x) (cos(x)), where c² = 1 ± s² leaves at most one factor c, like the Jacobi functions in
+jacobi/dsolve_lame.py.
+"""
+from functools import cache
 from sympy.core.singleton import S
 from sympy.core.add import Add
 from sympy.core.mul import Mul
+from sympy.core.numbers import Rational
+from sympy.core.function import count_ops, expand_mul, expand_trig
+from sympy.core.sorting import default_sort_key
+from sympy.core.symbol import Dummy
+from sympy.core.sympify import sympify
+from sympy.functions.elementary.exponential import exp
 from sympy.functions.elementary.hyperbolic import cosh, sinh
 from sympy.functions.elementary.trigonometric import cos, sin
-from sympy.core.sympify import sympify
-from sympy.core.function import _mexpand, expand_mul
-from sympy.core.traversal import bottom_up
-from sympy.core.exprtools import gcd_terms, factor_terms
-from collections import defaultdict
-from .pattern_perturb.pattern_form import _ps
+from sympy.polys.domains import QQ
+from sympy.polys.orderings import lex
+from sympy.polys.rings import PolyRing
 
-__all__ = ['p2s', 'dsolve_pm1', 'dsolve_pm2']
+__all__ = ['TimePolys', 'p2s', 'dsolve_pm1', 'dsolve_pm2']
 
-def _safe_arg(arg):
-    if hasattr(arg, 'could_extract_minus_sign') and arg.could_extract_minus_sign() and (-arg).could_extract_minus_sign():
-        return factor_terms(arg, clear=True, fraction=True)
-    return arg
 
-def TR8h_selective(rv, x, first=True):
+def _replace(f, i, n, value):
+    """x_i^(n k) in the terms of the polynomial f replaced by value^k."""
+    if all(m[i] < n for m in f):
+        return f
+    parts = {}
+    for m, v in f.items():
+        k = max(m[i] // n, 0)
+        parts.setdefault(k, {})[m[:i] + (m[i] - n * k,) + m[i + 1:]] = v
+    return _replace(f.ring.add(*(f.new(p) * value ** k for k, p in parts.items())), i, n, value)
+
+
+def _strip(f):
+    low = tuple(map(min, zip(*f)))
+    return low, f.new({tuple(a - b for a, b in zip(m, low)): v for m, v in f.items()})
+
+
+def _powers(e):
+    """[(quantity, exponent)] of a power or an exponential, with exponents in units of 1/2."""
+    if isinstance(e, exp):
+        powers = [t.as_coeff_Mul()[::-1] for t in Add.make_args(expand_mul(e.exp))]
+        if all((2 * n).is_Integer for _, n in powers):
+            return [(exp(b), n) for b, n in powers]
+    elif e.is_Pow and (2 * e.exp).is_Integer:
+        return [e.as_base_exp()]
+    return [(e, S.One)]
+
+
+class TimePolys:
     """
-    Product-to-sum for hyperbolic functions that include x.
+    Expressions as polynomials (SymPy's sparse ring, negative exponents allowed) in s and c of each
+    function argument and in the square roots of all other quantities, which commute.
+
+    exprs: the expressions to be converted; h: hyperbolic or trigonometric functions.
+    canon(q): expression used in place of the quantity q, so that equal terms cancel, or None.
+    forms: groups of alternative substitutions {power of a quantity: expression} for the output, of
+    which the (first) shortest result is taken, one group after another; names: {symbol: expression} for the output.
     """
 
-    def f(rv):
-        if not (rv.is_Mul or
-            rv.is_Pow and rv.base.func in (cosh, sinh) and
-            (rv.exp.is_integer or rv.base.is_positive)):
-            return rv
-        if first:
-            n, d = [expand_mul(i) for i in rv.as_numer_denom()]
-            newn = TR8h_selective(n, x, first=False)
-            newd = TR8h_selective(d, x, first=False)
-            if newn != n or newd != d:
-                rv = gcd_terms(newn/newd)
-                if (rv.is_Mul and rv.args[0].is_Rational and
-                    len(rv.args) == 2 and rv.args[1].is_Add):
-                    rv = Mul(*rv.as_coeff_Mul())
-            return rv
-        
-        args = {cosh: [], sinh: [], None: []}
-        for a in Mul.make_args(rv):
-            if a.func in (cosh, sinh) and a.args[0].has(x):
-                args[type(a)].append(a.args[0])
-            elif (a.is_Pow and a.exp.is_Integer and a.exp > 0 and \
-                    a.base.func in (cosh, sinh) and a.base.args[0].has(x)):
-                args[type(a.base)].extend([a.base.args[0]] * a.exp)
+    def __init__(self, exprs, h=True, canon=None, forms=(), names=None):
+        self.even, self.odd = (cosh, sinh) if h else (cos, sin)
+        self.canon, self.names = None, names or {}
+        args, bases, seen = {}, {}, set()
+
+        def visit(e, canon=None):
+            if (e, canon) in seen or e.is_Rational or e is S.ImaginaryUnit:
+                return
+            seen.add((e, canon))
+            if e.func in (self.even, self.odd):
+                args[e.args[0]] = None
+                visit(e.args[0], canon)
+            elif canon and (new := canon(e)) is not None:
+                visit(new, canon)
+            elif e.is_Add or e.is_Mul:
+                for a in e.args:
+                    visit(a, canon)
             else:
-                args[None].append(a)
-        c = args[cosh]
-        s = args[sinh]
-        if not (c and s or len(c) > 1 or len(s) > 1):
-            return rv
-        args = args[None]
-        n = min(len(c), len(s))
-        for _ in range(n):
-            a1 = s.pop()
-            a2 = c.pop()
-            args.append((sinh(_safe_arg(a1 + a2)) + sinh(_safe_arg(a1 - a2)))/2)
-        while len(c) > 1:
-            a1 = c.pop()
-            a2 = c.pop()
-            args.append((cosh(_safe_arg(a1 + a2)) + cosh(_safe_arg(a1 - a2)))/2)
-        if c:
-            args.append(cosh(_safe_arg(c.pop())))
-        while len(s) > 1:
-            a1 = s.pop()
-            a2 = s.pop()
-            args.append((cosh(_safe_arg(a1 + a2)) - cosh(_safe_arg(a1 - a2)))/2)
-        if s:
-            args.append(sinh(_safe_arg(s.pop())))
-        return TR8h_selective(_mexpand(Mul(*args)), x)
+                for b, _ in _powers(e):
+                    bases[b] = None
+                    if b is not e and e.is_Pow:
+                        visit(b, canon)
+        rules = [(*q.as_base_exp(), e, group) for group in forms for form in group for q, e in form.items()]
+        for b, _, e, _ in rules:
+            visit(b)
+            visit(e)
+        for e in exprs:
+            visit(e, canon)
+        self.bases = [S.ImaginaryUnit, *(f(x) for x in args for f in (self.odd, self.even)), *bases]
+        self._index = {b: i for i, b in enumerate(self.bases)}
+        self._order = sorted(range(1 + 2 * len(args), len(self.bases)), reverse=True,
+                             key=lambda i: default_sort_key(self.bases[i]))
+        self._order += range(1, 1 + 2 * len(args))
+        self.ring = ring = PolyRing([Dummy() for _ in self.bases], QQ, lex)
+        self._rules = [(0, 2, -ring.one)]
+        self._known, self._pairs, self._lengths = {}, [], None
+        self.forms = [[[(self._index[q.as_base_exp()[0]], int(2 * q.as_base_exp()[1]), self(e))
+                        for q, e in form.items()] for form in group] for group in forms]
+        self._known, self.canon = {}, canon
+        for i, x in enumerate(args):
+            f = self(x)
+            if not any(f in (g, -g) for g, _ in self._pairs):
+                self._pairs.append((f, 2 * i + 1))
+                self._rules.append((2 * i + 2, 2, ring.one + (1 if h else -1) * self.gen(2 * i + 1, 2)))
 
-    return bottom_up(rv, f)
+    def gen(self, i, n=1):
+        m = [0] * self.ring.ngens
+        m[i] = int(n)
+        return self.ring.zero.new({tuple(m): QQ.one})
 
-def TR8_selective(rv, x, first=True):
-    """Converting products of ``cos`` and/or ``sin`` that include x
-    to a sum or difference of ``cos`` and or ``sin`` terms.
-    """
+    def mul(self, *fs):
+        res = self.ring.one
+        for f in fs:
+            res = res * f
+            for rule in self._rules:
+                res = _replace(res, *rule)
+        return res
 
-    def f(rv):
-        if not (
-            rv.is_Mul or
-            rv.is_Pow and
-            rv.base.func in (cos, sin) and
-            (rv.exp.is_integer or rv.base.is_positive)):
-            return rv
+    def pow(self, f, n):
+        """f^n for an integer n or a single term f; None if it is no polynomial."""
+        if n.is_Integer and n > 0:
+            return self.mul(*[f] * int(n))
+        if len(f) != 1:
+            return None
+        (m, v), = f.items()
+        v, m = QQ.to_sympy(v) ** n, [k * n for k in m]
+        if not v.is_Rational or not all(k.is_Integer for k in m):
+            return None
+        m[0] %= 4
+        return self.mul(f.new({tuple(map(int, m)): QQ.from_sympy(v)}))
 
-        if first:
-            n, d = [expand_mul(i) for i in rv.as_numer_denom()]
-            newn = TR8_selective(n, x, first=False)
-            newd = TR8_selective(d, x, first=False)
-            if newn != n or newd != d:
-                rv = gcd_terms(newn/newd)
-                if rv.is_Mul and rv.args[0].is_Rational and \
-                        len(rv.args) == 2 and rv.args[1].is_Add:
-                    rv = Mul(*rv.as_coeff_Mul())
-            return rv
+    def __call__(self, e):
+        if (f := self._known.get(e)) is None:
+            f = self._known[e] = self._convert(e)
+        return f
 
-        args = {cos: [], sin: [], None: []}
-        for a in Mul.make_args(rv):
-            if a.func in (cos, sin) and a.args[0].has(x):
-                args[type(a)].append(a.args[0])
-            elif (a.is_Pow and a.exp.is_Integer and a.exp > 0 and \
-                    a.base.func in (cos, sin) and a.base.args[0].has(x)):
-                # XXX this is ok but pathological expression could be handled
-                # more efficiently as in TRmorrie
-                args[type(a.base)].extend([a.base.args[0]]*a.exp)
+    def _convert(self, e):
+        if e.is_Rational:
+            return self.ring.ground_new(QQ.from_sympy(e))
+        if e is S.ImaginaryUnit:
+            return self.gen(0)
+        if e.func in (self.even, self.odd):
+            x = self(e.args[0])
+            i, sign = next((i, 1 if x == g else -1) for g, i in self._pairs if x in (g, -g))
+            return self.gen(i + 1) if e.func is self.even else self.gen(i) * sign
+        if self.canon and (new := self.canon(e)) is not None:
+            return self(new)
+        if e.is_Add:
+            return self.ring.add(*map(self, e.args))
+        if e.is_Mul:
+            return self.mul(*map(self, e.args))
+        if e.is_Pow and (2 * e.exp).is_Integer and (f := self.pow(self(e.base), e.exp)) is not None:
+            return f
+        return self.mul(*(self.gen(self._index[b], 2 * n) for b, n in _powers(e)))
+
+    def solve(self, f, n, x, rate):
+        """
+        The solution of y' (n = 1) or y'' ∓ rate² y (n = 2) = f in the quantity x with zero initial
+        values, for functions of the argument rate * x.
+        """
+        (_, s), = self._pairs
+        sign = 1 if self.odd is sinh else -1
+        ix, rate = self._index[x], self(rate)
+        out = []
+        for m, v in f.items():
+            m = list(m)
+            key, m[ix], m[s], m[s + 1] = (m[ix] // 2, m[s], m[s + 1]), 0, 0, 0
+            c = f.new({tuple(m): v})
+            for (p, a, b), r in _particular(key, n, sign):
+                m = [0] * self.ring.ngens
+                m[ix], m[s], m[s + 1] = 2 * p, a, b
+                out.append(self.mul(c, self.pow(rate, S(p - key[0] - n)) or self.ring.one, f.new({tuple(m): r})))
+        return self.ring.add(*out)
+
+    def expr(self, f, xs, angles=False):
+        """
+        Expression of f, with the terms grouped by their dependence on the quantities xs.
+        angles: the powers of the functions written as functions of multiple angles.
+        """
+        time = [b.has(*xs) or angles and b.func in (self.even, self.odd) for b in self.bases]
+        groups = {}
+        for m, v in f.items():
+            key = tuple(k if t else 0 for k, t in zip(m, time))
+            groups.setdefault(key, {})[tuple(0 if t else k for k, t in zip(m, time))] = v
+        terms = {}
+        for key, c in groups.items():
+            for time, r in self._multiple_angles(key) if angles else ((self._monomial(key), 1),):
+                terms[time] = terms.get(time, 0) + f.new(c) * r
+        # the terms free of xs stand alone if that is shorter
+        return Add(*(self._coeff_expr(c) * time if time != 1 else
+                     min((self._coeff_expr(c, factor) for factor in (True, False)), key=count_ops)
+                     for time, c in terms.items() if c))
+
+    def _multiple_angles(self, m):
+        """[(expression, coefficient)] of a monomial with the powers s^a c^b of every argument expanded."""
+        m, funcs = list(m), [(S.One, QQ.one)]
+        for _, i in self._pairs:
+            a, b = m[i:i + 2]
+            if a >= 0 and b >= 0:
+                m[i:i + 2] = 0, 0
+                func, x = (self.odd if a & 1 else self.even), self.bases[i].args[0]
+                funcs = [(e * func(k * x), r * v) for e, r in funcs
+                         for k, v in _angle_coeffs(a, b, 1 if self.odd is sinh else -1)]
+        rest = self._monomial(m)
+        return [(rest * e, r) for e, r in funcs]
+
+    def _monomial(self, m):
+        return Mul(S.ImaginaryUnit ** m[0], *(
+            self.names.get(b := self.bases[i], b) ** (m[i] if b.func in (self.even, self.odd) else Rational(m[i], 2))
+            for i in self._order if m[i]))
+
+    def _length(self, f):
+        if self._lengths is None:
+            self._lengths = [len(str(self.names.get(b, b))) for b in self.bases]
+        return sum(n for m in f for k, n in zip(m, self._lengths) if k)
+
+    def _coeff_expr(self, f, factor=True):
+        """Shortest form of a coefficient; factor: with its common factors extracted."""
+        low, f = _strip(f)
+        for group in self.forms:
+            if len(f) == 1:
+                break
+            alts = []
+            for form in group:
+                g = f
+                for rule in form:
+                    g = _replace(g, *rule)
+                alts.append(g)
+            low_n = min(map(len, alts))
+            f = min((g for g in alts if len(g) == low_n), key=self._length)
+        rest, f = _strip(f)
+        low = tuple(a + b for a, b in zip(low, rest))
+        content = f.content() * (-1 if all(v < 0 for v in f.values()) else 1)
+        if factor:
+            return Mul(QQ.to_sympy(content), self._monomial(low),
+                       Add(*(QQ.to_sympy(v / content) * self._monomial(m) for m, v in f.items())))
+        return Add(*(QQ.to_sympy(v) * self._monomial([a + b for a, b in zip(m, low)]) for m, v in f.items()))
+
+
+@cache
+def _angle_coeffs(a, b, sign):
+    """((k, r), ...) with s^a c^b = Σ r f(k x), f = c for even a and s for odd a."""
+    row = [1]  # coefficients of e^(n x), e^((n-2) x), ... in (e^x - e^-x)^a (e^x + e^-x)^b
+    for t in (-1,) * a + (1,) * b:
+        row = [p + t * q for p, q in zip(row + [0], [0] + row)]
+    n = a + b
+    return tuple((n - 2 * j, QQ(sign**(a // 2) * v * (1 if n == 2 * j else 2), 2**n))
+                 for j, v in enumerate(row[:n // 2 + 1]) if v)
+
+
+def _diff(f, sign):
+    """Derivative of Σ r x^p s^a c^b = {(p, a, b): r}."""
+    out = {}
+    for (p, a, b), r in f.items():
+        for key, k in (((p - 1, a, b), p), ((p, a - 1, 1 - b), a), ((p, a + 1, 0), sign * (a + 1) if b else 0)):
+            if k:
+                out[key] = out.get(key, 0) + k * r
+    return out
+
+
+@cache
+def _particular(key, n, sign):
+    """Terms ((p, a, b), r) of the solution of y' (n = 1) or y'' - sign y (n = 2) = x^p s^a c^b
+    (key) with zero initial values."""
+    rest, y = {key: QQ.one}, {}
+    while rest:
+        # the term of highest degree is matched by the leading part of the derivatives of one term
+        p, a, b = lead = max(rest, key=lambda k: (k[0], k[1] + k[2]))
+        r = rest[lead]
+        if n == 2:
+            if a + b == 1:
+                new, k = (p + 1, b, a), 2 * (p + 1) * (1 if b else sign)
             else:
-                args[None].append(a)
-        c = args[cos]
-        s = args[sin]
-        if not (c and s or len(c) > 1 or len(s) > 1):
-            return rv
-
-        args = args[None]
-        n = min(len(c), len(s))
-        for _ in range(n):
-            a1 = s.pop()
-            a2 = c.pop()
-            args.append((sin(_safe_arg(a1 + a2)) + sin(_safe_arg(a1 - a2)))/2)
-        while len(c) > 1:
-            a1 = c.pop()
-            a2 = c.pop()
-            args.append((cos(_safe_arg(a1 + a2)) + cos(_safe_arg(a1 - a2)))/2)
-        if c:
-            args.append(cos(_safe_arg(c.pop())))
-        while len(s) > 1:
-            a1 = s.pop()
-            a2 = s.pop()
-            args.append((-cos(_safe_arg(a1 + a2)) + cos(_safe_arg(a1 - a2)))/2)
-        if s:
-            args.append(sin(_safe_arg(s.pop())))
-        return TR8_selective(_mexpand(Mul(*args)), x)
-
-    return bottom_up(rv, f)
-
-def group_terms(expr, x, h=True):
-    expr = (_mexpand(TR8h_selective(expr, x)) if h
-            else _mexpand(TR8_selective(expr, x)))
-    basis_funcs = (cosh, sinh) if h else (cos, sin)
-    grouped = defaultdict(list)
-    for term in Add.make_args(expr):
-        func = None
-        nk = 0
-        deg = 0
-        const_factors = []
-        for t in Mul.make_args(term):
-            if x == t:
-                deg += 1
-            elif t.is_Pow and t.base == x and t.exp.is_Integer:
-                deg += t.exp
-            elif t.func in basis_funcs:
-                func = t.func
-                factors = Mul.make_args(t.args[0])
-                if x in factors:
-                    nk = Mul(*(_ps(f) for f in factors if f != x))
-                else:
-                    const_factors.append(t)
-            else:
-                const_factors.append(t)
-        if func is None:
-            nk = h
-        const_part = Mul(*const_factors)
-        grouped[(func, nk, deg)].append(const_part)
-    return grouped
-
-def d_p2s(x, d, subs=None):
-    """
-    Product-to-sum expression for the grouped dict
-    """
-    terms = []
-    if subs is None:
-        for (func, nk, deg), coeff in d.items():
-            t = Add(*coeff)
-            if func is None:
-                terms.append(x**deg*t)
-            else:
-                terms.append(x**deg*func(nk*x) * t)
-    else:
-        for (func, nk, deg), coeff in d.items():
-            t = Add(*coeff)
-            if func is None:
-                terms.append(x**deg*subs)
-            else:
-                terms.append(subs**deg*func(nk*subs) * t)
-    return Add(*terms)
-
-def p2s(expr, x, h=True, subs=None):
-    """
-    Product-to-sum result of the given expr
-
-    Parameter 'h' controls whether to perform it to hyperbolic (True)
-    or triangular (False) functions including variable x
-    """
-    return d_p2s(x, group_terms(expr, x, h), subs)
-    
-def dsd1(x, d, f0=0, subs=None):
-    """
-    Solve the first-order LDE from the grouped dict 
-    """
-    terms = []
-    f0s = []
-    if subs is None:
-        for (func, nk, deg), coeff in d.items():
-            t = Add(*coeff)
-            terms.append(pm_expr(x, func, nk, deg, True) * t)
-            if func is not None and (func in (sinh, sin)) ^ (deg & 1):
-                f0s.append(-pm_coeffs1(func, nk, deg)[0] * t)
-    else:
-        for (func, nk, deg), coeff in d.items():
-            t = Add(*coeff)
-            terms.append(t * pm_expr(x, func, nk, deg, True).subs({x: subs}))
-            if func is not None and (func in (sinh, sin)) ^ (deg & 1):
-                f0s.append(-pm_coeffs1(func, nk, deg)[0] * t)
-    return Add(f0, *f0s, *terms)
-
-def dsolve_pm1(rhs, x, h=True, f0=0, subs=None):
-    """
-    Integral of rhs with the initial value of f0 and the form of
-
-    Σ_(nk, deg) x^deg * func(nk * x)
-
-    where the func can be cos, sin, cosh or sinh.
-
-    h (hyperbolic: True/False) parameter is still included
-    for distinguishment of the product-to-sum principles.
-    """
-    return dsd1(x, group_terms(rhs, x, h), f0, subs)
-
-def dsd2(x, d, h=True, f0=0, df0=0, subs=None):
-    """
-    Solve the second-order LDE from the grouped dict 
-    """
-    terms = []
-    f0s = []
-    df0s = []
-    if subs is None:
-        for (func, nk, deg), coeff in d.items():
-            t = Add(*coeff)
-            ff0, fdf0 = v02(func, nk, deg)
-            terms.append(pm_expr(x, func, nk, deg) * t)
-            if ff0 is not S.Zero:
-                f0s.append(-ff0 * t)
-            if fdf0 is not S.Zero:
-                df0s.append(-fdf0 * t)
-    else:
-        for (func, nk, deg), coeff in d.items():
-            t = Add(*coeff)
-            ff0, fdf0 = v02(func, nk, deg)
-            terms.append(t * pm_expr(x, func, nk, deg).subs({x: subs}))
-            if ff0 is not S.Zero:
-                f0s.append(-ff0 * t)
-            if fdf0 is not S.Zero:
-                df0s.append(-fdf0 * t)
-    if subs is None:
-        subs = x
-    if h:
-        return Add(factor_terms(Add(f0, *f0s))*cosh(subs),
-                   factor_terms(Add(df0, *df0s))*sinh(subs), *terms)
-    return Add(factor_terms(Add(f0, *f0s))*cos(subs),
-               factor_terms(Add(df0, *df0s))*sin(subs), *terms)
-
-def dsolve_pm2(rhs, x, h=True, f0=0, df0=0, subs=None):
-    """
-    Special solution  to
-
-    f''(x) ± f(x) = Σ_(nk, deg) x^deg * func(nk * x)
-
-    with initial conditions f(0) = f0, f'(0) = df0
-
-    where func can be cos, sin when the left-hand sign is '+'
-    or cosh, sinh when the left-hand sign is '-'
-    
-    The sign is identified by parameter 'h':
-    True for '-' and False for '+'
-    """
-    return dsd2(x, group_terms(rhs, x, h), h, f0, df0, subs)
-
-_pm1_cache = dict()
-def pm_coeffs1(func, nk, deg):
-    """
-    coeffs of the integral of rhs with the form of
-
-    Σ_(nk, deg) x^deg * func(nk * x)
-
-    where nk != 0 and the func can be cos, sin, cosh or sinh.
-    """
-    if nk <= 0 or deg < 0:
-        raise ValueError('Expect positive nk and nonnegative deg input')
-    if func not in (cosh, sinh, cos, sin):
-        raise ValueError('Expect function types only from (cosh, sinh, cos, sin)')
-    key = (func, nk, deg) if func in (sin, cos) else ('h', nk, deg)
-    if key in _pm1_cache:
-        return _pm1_cache[key]
-    if deg == 0:
-        return (-1/nk,) if func is sin else (1/nk,)
-    elif func is sin:
-        coeffs = list(c*deg/nk for c in pm_coeffs1(cos, nk, deg-1))
-        coeffs.append(-1/nk)
-    else:
-        other = sin if func is cos else func
-        coeffs = list(-c*deg/nk for c in pm_coeffs1(other, nk, deg-1))
-        coeffs.append(1/nk)
-    coeffs = tuple(coeffs)
-    _pm1_cache[key] = coeffs
-    return coeffs
-
-_pm2_cache = dict()
-def pm_coeffs2(func, nk, deg):
-    """
-    Coefficients of each term of the soluiton to
-
-    f''(x) ± f(x) = x^deg * func(nk * x)
-
-    where func can be cos, sin, cosh, sinh or None
-
-    The sign in the left-hand side is determined by the function:
-    sin/cos -> "+", sinh/cosh -> "-"
-    If func is None, then nk denotes whether the sign is negative
-    """
-    nk = sympify(nk)
-    deg = sympify(deg)
-    if func is not None and nk < 0 or deg < 0:
-        raise ValueError('Expect nonnegative nk/deg input')
-    key = (func, nk, deg) if func in (sin, cos) else ('h', nk, deg)
-    if key in _pm2_cache:
-        return _pm2_cache[key]
-    if deg == 0:
-        if func is None:
-            coeffs = (S.NegativeOne,) if nk else (S.One,)
-        elif nk == 1:
-            coeffs = (-S.Half,) if func is sin else (S.Half,)
+                new, k = lead, sign * ((a + b)**2 - 1)
+        elif b:
+            new, k = (p, a + 1, 0), a + 1
         else:
-            coeffs = (1/(nk**2-1),) if func in (sinh, cosh) else (1/(1-nk**2),)
-    elif func is cos:
-        if nk == 1:
-            coeffs = list(-deg*c/2 for c in pm_coeffs2(sin, 1, deg-1))
-            coeffs.append(S.Half/(deg+1))
-        else:
-            ci = 1-nk**2
-            coeffs = list(2*nk*deg*c/ci for c in pm_coeffs2(sin, nk, deg-1))
-            coeffs.append(1/ci)
-            if deg > 1:
-                for i, c in enumerate(pm_coeffs2(cos, nk, deg-2)):
-                    coeffs[i] -= deg*(deg-1)*c/ci
-        coeffs = tuple(coeffs)
-    elif func is sin:
-        if nk == 1:
-            coeffs = list(deg*c/2 for c in pm_coeffs2(cos, 1, deg-1))
-            coeffs.append(-S.Half/(deg+1))
-        else:
-            ci = 1-nk**2
-            coeffs = list(-2*nk*deg*c/ci for c in pm_coeffs2(cos, nk, deg-1))
-            coeffs.append(1/ci)
-            if deg > 1:
-                for i, c in enumerate(pm_coeffs2(sin, nk, deg-2)):
-                    coeffs[i] -= deg*(deg-1)*c/ci
-        coeffs = tuple(coeffs)
-    elif func is None:
-        if deg == 1:
-            coeffs = (S.Zero, S.NegativeOne) if nk else (S.Zero, S.One)
-        else:
-            coeffs = []
-            s = S.One if nk else S.NegativeOne
-            for c in pm_coeffs2(None, nk, deg-2):
-                if c is S.Zero:
-                    coeffs.append(S.Zero)
-                else:
-                    coeffs.append(s*c*deg*(deg-1))
-            coeffs.extend((S.Zero, -s))
-            coeffs = tuple(coeffs)
-    else:
-        if nk == 1:
-            coeffs = list(-deg*c/2 for c in pm_coeffs2(func, 1, deg-1))
-            coeffs.append(S.Half/(deg+1))
-        else:
-            ci = nk**2-1
-            coeffs = list(-2*nk*deg*c/ci for c in pm_coeffs2(func, nk, deg-1))
-            coeffs.append(1/ci)
-            if deg > 1:
-                for i, c in enumerate(pm_coeffs2(func, nk, deg-2)):
-                    coeffs[i] -= deg*(deg-1)*c/ci
-        coeffs = tuple(coeffs)
-    _pm2_cache[key] = coeffs
-    return coeffs
+            new, k = ((p, a - 1, 1), sign * a) if a else ((p + 1, 0, 0), p + 1)
+        term = {new: r / k}
+        y[new] = y.get(new, 0) + r / k
+        lhs = _diff(term, sign)
+        if n == 2:
+            lhs = _diff(lhs, sign)
+            lhs[new] = lhs.get(new, 0) - sign * term[new]
+        for q, v in lhs.items():
+            rest[q] = rest.get(q, 0) - v
+        rest = {q: v for q, v in rest.items() if v}
+    value = lambda f: sum(r for (p, a, _), r in f.items() if p == a == 0)
+    y0, dy0 = value(y), value(_diff(y, sign))
+    for q, v in (((0, 0, n - 1), y0), ((0, 1, 0), dy0 if n == 2 else 0)):
+        y[q] = y.get(q, 0) - v
+    return tuple((q, v) for q, v in y.items() if v)
 
-def pm_expr(x, func, nk, deg, o1=False):
-    if func is cos:
-        f = (cos(nk*x), sin(nk*x))
-    elif func is sin:
-        f = (sin(nk*x), cos(nk*x))
-    elif func is cosh:
-        f = (cosh(nk*x), sinh(nk*x))
-    elif func is sinh:
-        f = (sinh(nk*x), cosh(nk*x))
-    elif o1:
-        return x**(deg+1)/(deg+1)
-    else:
-        terms = (x**i for i in range(deg+1))
-        return Add(*(c*t for c, t in zip(pm_coeffs2(func, nk, deg), terms)))
-    if o1:
-        terms = (x**i * f[(i&1)^(not(deg&1))] for i in range(deg+1))
-    else:
-        r = range(1, deg+2) if nk == 1 else range(deg+1)
-        terms = (x**i * f[(i&1)^(deg&1)] for i in r)
-    coeffs = pm_coeffs1(func, nk, deg) if o1 else pm_coeffs2(func, nk, deg)
-    return Add(*(c*t for c, t in zip(coeffs, terms)))
 
-def v02(func, nk, deg):
-    coeffs = pm_coeffs2(func, nk, deg)
-    if func is None:
-        c1 = coeffs[1] if deg > 0 else S.Zero
-        return coeffs[0], c1
-    if nk == 1:
-        if (func in (sinh, sin)) ^ (deg & 1):
-            return S.Zero, coeffs[0]
-        return S.Zero, S.Zero
-    if (func in (sinh, sin)) ^ (deg & 1):
-        c1 = nk * coeffs[0]
-        if deg > 0:
-            c1 += coeffs[1]
-        return S.Zero, c1
-    return coeffs[0], S.Zero
+def p2s(expr, x, h=True):
+    """
+    Product-to-sum: expr collected by x and by sinh(k x), cosh(k x) (h) or sin(k x), cos(k x) at most to the
+    first power. Functions of arguments that are no integer multiples of each other are not combined.
+    """
+    expr = expand_trig(sympify(expr))
+    p = TimePolys([expr], h)
+    return p.expr(p(expr), (x,), True)
+
+
+def _dsolve(rhs, x, h, n):
+    rhs = expand_trig(sympify(rhs))
+    p = TimePolys([rhs, cosh(x) if h else cos(x), x], h)
+    return p.expr(p.solve(p(rhs), n, x, S.One), (x,))
+
+
+def dsolve_pm1(rhs, x, h=True, f0=0):
+    """
+    Solution of f'(x) = rhs, f(0) = f0, for a polynomial rhs in x and in the functions sinh, cosh (h) or
+    sin, cos of integer multiples of x.
+    """
+    return f0 + _dsolve(rhs, x, h, 1)
+
+
+def dsolve_pm2(rhs, x, h=True, f0=0, df0=0):
+    """
+    Solution of f''(x) - f(x) = rhs (h) or f''(x) + f(x) = rhs, f(0) = f0, f'(0) = df0, for the rhs of
+    dsolve_pm1.
+    """
+    even, odd = (cosh, sinh) if h else (cos, sin)
+    return f0 * even(x) + df0 * odd(x) + _dsolve(rhs, x, h, 2)

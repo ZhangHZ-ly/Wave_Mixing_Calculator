@@ -33,11 +33,13 @@ TWMDualSolver(weak='p')
 | `apply(target, order, fock, chi_t)` | Numerical action on $\lvert n_0, n_1, n_2\rangle$ at $\chi t$ = `chi_t`; returns `{(n_0, n_1, n_2): amplitude}`. |
 | `symbols()` | Expressions of $L_X, L_Y, m, n, u$ in number operators. |
 | `residual(target, A, cap)` | Residual in $u$ units of a PF or OPF through `cap`, limited by the accuracy of the input. |
-| `pe.clear_cache()` | Clear the expansion, product and shift caches while retaining solved orders. |
+| `pe.clear_cache()` | Clear the expansion and product caches while retaining solved orders. |
 | `expansion` | `EllipticExpansion` groups terms by operator key and truncates each coefficient to the required order. |
 | `alg`, `pe` | The coefficient functions and an alias for `expansion`. The latter also supports the `PE` methods for mixed expressions. |
 
-The recursion sets the unknown correction at order $k$ to zero. The known terms have no second derivative at that order, so only order $k-2$ of the right-hand side before multiplication by $\lambda^2$ is needed. The expander reuses ordered PF products and extends shifted coefficient series as the cutoff increases.
+The recursion sets the unknown correction at order $k$ to zero. The known terms have no second derivative at that order, so only order $k-2$ of the right-hand side before multiplication by $\lambda^2$ is needed.
+
+Each directional derivative for a strong-field shift raises the order by two. The weak-field shift is an exact substitution.
 
 ```python
 >>> from cas_qwm import TWMDualSolver
@@ -106,7 +108,7 @@ Write $s=\mathrm{sn}(u\mid m)$, $c=\mathrm{cn}(u\mid m)$, $d=\mathrm{dn}(u\mid m
 | `m`, `R`, `M` | The parameter symbol, the polynomial representation used for collecting terms, and the coefficient corresponding to $m$. |
 | `red(f)`, `mul(f, g)` | Collect like terms after applying the Jacobi identities, or multiply and collect in one step. |
 | `diff_u(f)`, `diff_m(f)`, `diff_um(f, a, b)` | $\partial_u$, $\partial_m$, and the cached $\partial_u^a\partial_m^b$. |
-| `conj(f)`, `at0(f)`, `key(f)` | Complex conjugate, value at $u = 0$, hashable key. |
+| `conj(f)`, `at0(f)` | Complex conjugate, value at $u = 0$. |
 | `antideriv(f)`, `integrate0(f)` | Antiderivative in $u$ and $\int_0^u$, by the recurrence of $\int\mathrm{sn}^{2k}$ and integration by parts; `ObstructionError` if the recurrence cannot express the integral in these functions (e.g. $\int E\,du$). |
 | `LAME`, `lame(V)` | Closed-form fundamental solutions of the Lamé equations $y'' = V y$ that occur, keyed by $(\nu, h)$; lookup by the potential $V = \nu(\nu+1)m s^2 - h$. |
 | `solve_lame(V, S, y0, dy0)` | Solution of $y'' - V y = S$, $y(0) = y_0$, $y'(0) = y'_0$, by variation of constants. |

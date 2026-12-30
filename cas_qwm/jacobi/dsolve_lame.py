@@ -11,11 +11,11 @@ from __future__ import annotations
 from functools import lru_cache
 from sympy.core.numbers import Rational
 from sympy.core.symbol import Symbol
-from sympy.polys.domains import QQ
+from sympy.polys.domains import ZZ
 from sympy.polys.rings import ring
 
 __all__ = ['m', 'R', 'M', 'red', 'mul', 'diff_u', 'diff_m', 'diff_um', 'conj', 'at0',
-           'key', 'ObstructionError', 'antideriv', 'integrate0', 'LAME', 'lame', 'solve_lame', 'evaluate']
+           'ObstructionError', 'antideriv', 'integrate0', 'LAME', 'lame', 'solve_lame', 'evaluate']
 
 # ============================================================================================
 # Elliptic polynomial ring Q(m)[n, u, E, s, c, d, j] with c² = 1 - s², d² = 1 - m s², j² = -1
@@ -23,7 +23,7 @@ __all__ = ['m', 'R', 'M', 'red', 'mul', 'diff_u', 'diff_m', 'diff_um', 'conj', '
 #  j: imaginary unit)
 # ============================================================================================
 m = Symbol('m')
-_K = QQ.frac_field(m)
+_K = ZZ.frac_field(m)  # Q(m), with integer numerators and denominators
 R, _n, _u, _E, _s, _c, _d, _j = ring('n u E s c d j', _K)
 M = _K.convert(m)
 _mgen = _K.gens[0]
@@ -51,15 +51,9 @@ def red(f):
         for power, factor in _cd_pow(ec >> 1, ed >> 1):
             base[_S] = mon[_S] + power
             exp = tuple(base)
-            out[exp] = out.get(exp, zero) + _product(co, factor)
+            out[exp] = out.get(exp, zero) + co * factor
     out.strip_zero()
     return out
-
-
-@lru_cache(maxsize=8192)
-def _product(a, b):
-    # Cancelling rational functions of m dominates repeated polynomial products.
-    return a * b
 
 
 def mul(f, g):
@@ -69,7 +63,7 @@ def mul(f, g):
     for a, x in f.iterterms():
         for b, y in g.iterterms():
             mon = R.monomial_mul(a, b)
-            out[mon] = out.get(mon, zero) + _product(x, y)
+            out[mon] = out.get(mon, zero) + x * y
     out.strip_zero()
     return red(out)
 
@@ -129,21 +123,12 @@ def at0(f):
     return R(out)
 
 
-def key(f):
-    return tuple(sorted(f.iterterms()))
-
-
-_deriv_cache = {}
-
-
+@lru_cache(maxsize=1024)
 def diff_um(f, a, b):
     """∂_u^a ∂m^b f (cached)."""
-    if a == 0 and b == 0:
-        return f
-    k = (key(f), a, b)
-    if k not in _deriv_cache:
-        _deriv_cache[k] = diff_u(diff_um(f, a - 1, b)) if a else diff_m(diff_um(f, 0, b - 1))
-    return _deriv_cache[k]
+    if a:
+        return diff_u(diff_um(f, a - 1, b))
+    return diff_m(diff_um(f, 0, b - 1)) if b else f
 
 
 # ----------------------------------- integration in u ---------------------------------------

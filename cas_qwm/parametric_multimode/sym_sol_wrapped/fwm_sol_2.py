@@ -32,8 +32,7 @@ from sympy.physics.quantum.operator import HermitianOperator
 from sympy.physics.quantum.dagger import Dagger
 from ...op_pattern import BosonNum
 from ...pattern_perturb.pattern_form import PF, _vpk
-from ...dsolve_pm import dsd1, dsd2
-from ...wm_variables import t_, nlc, pm, nm, gain
+from ...wm_variables import t_, nlc, pm, nm
 from .multimode import MultimodeCOP
 from .wm_wrapper import WMWrapper
 from .wm_solver import FWMSolver
@@ -120,20 +119,13 @@ class FWMSolver2:
         return self.base.hamiltonian.expr + (h_ww if self.kerr else S.Zero)
 
     # ---- order-by-order solution
-    def _expand_g(self, w, order):
-        return w.expand(order).apply(lambda e: e.subs({t_: gain / self.gc}), on_npf=True).with_order(S.Infinity)
-
     def _solve1(self, rhs, order):
         """f' = rhs, f(0) = 0."""
-        p, gc = self.processor, self.gc
-        w = self._expand_g(rhs * (1 / gc), order)
-        return w.apply(lambda e: self.base._unify(p.n_simp(dsd1(gain, p.p2s_group(e), subs=gc * t_))))
+        return self.base._integrate(rhs, 1, order)
 
     def _solve2(self, rhs, order):
         """f'' - gc² f = rhs, f(0) = f'(0) = 0."""
-        p, gc = self.processor, self.gc
-        w = self._expand_g(rhs * gc**-2, order)
-        return w.apply(lambda e: self.base._unify(p.n_simp(dsd2(gain, p.p2s_group(e), True, subs=gc * t_))))
+        return self.base._integrate(rhs, 2, order)
 
     def rhs_weak(self, a0, x1, x2, nw_r, a_r):
         """Ñ-frame Heisenberg right-hand side of the explicit weak field x1 (partner x2); nw_r, a_r:
@@ -163,7 +155,7 @@ class FWMSolver2:
         amn = lambda w: w.assert_mode_number(1, partially=True)
         P, W1, W2 = amn(pump), amn(w1), amn(w2)
         # inhomogeneous terms σ: what the lower orders leave in the Heisenberg equations at order 2;
-        # the correction C solves C'' - gc² C = σ' + λσ - iχ a_0² σ_partner† (dsd2)
+        # the correction C solves C'' - gc² C = σ' + λσ - iχ a_0² σ_partner† (second-order equation)
         sig1 = -(W1.diff(t_) - self.rhs_weak(P, W1, W2, nw_r, a_r)).expand(2)
         sig2 = -(W2.diff(t_) - self.rhs_weak(P, W2, W1, nw_r, a_r)).expand(2)
         lam = WMWrapper(p, {(None,): PF({_vpk: I * (pm / 2 - nlc * p.nd)})})

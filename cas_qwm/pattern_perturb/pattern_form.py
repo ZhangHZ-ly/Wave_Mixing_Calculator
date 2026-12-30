@@ -67,6 +67,21 @@ def _ps(expr):
         return _ps(expr.base.base**(expr.exp*expr.base.exp))
     return expr
 
+def rewrite(expr, f):
+    """f applied bottom-up to the subexpressions of expr (atoms excluded), once to each distinct one."""
+    done = {}
+
+    def rec(e):
+        if not e.args:
+            return e
+        if (r := done.get(e)) is None:
+            args = tuple(map(rec, e.args))
+            r = done[e] = f(e if args == e.args else e.func(*args))
+        return r
+
+    return rec(expr)
+
+
 _mps_cache = {}
 
 
@@ -166,11 +181,18 @@ def _bn_simp_expr(expr):
         (x for x in expr.atoms(Expr) if getattr(x, 'bn_coeffs', False)),
         key=lambda x: x.sort_key(), reverse=True
     )}
-    res = bottom_up(expr, lambda x: _mps(x, sub_dict)
+    res = rewrite(expr, lambda x: _mps(x, sub_dict)
                     if x.is_Mul else _ps(x))
     if store is not None:
         store.put(expr, res)
     return res
+
+@lru_cache(maxsize=8192)
+def _vanishes(expr):
+    """Whether expr is zero after merging the powers of its (commuting) number operators."""
+    expr = sympify(expr)
+    return expr.xreplace({a: _bn_dummy(a) for a in expr.atoms(Expr) if getattr(a, 'bn_coeffs', False)}) == 0
+
 
 class PF:
     """
@@ -207,12 +229,14 @@ class PF:
                 return NotImplemented
         if not isinstance(other, PF) or not self.npf == other.npf:
             return False
+        if self.table == other.table:
+            return True
         keys = self.table.keys() | other.table.keys()
         return all(bn_simp(self.table.get(k, S.Zero))
                    == bn_simp(other.table.get(k, S.Zero)) for k in keys)
     
     def __bool__(self) -> bool:
-        return self != 0
+        return self.npf != 0 or not all(map(_vanishes, self.table.values()))
 
     def expr(self, with_npf=True) -> Expr:
         if with_npf:

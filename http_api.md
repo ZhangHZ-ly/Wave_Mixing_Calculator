@@ -15,7 +15,7 @@ The web page talks to the FastAPI backend through JSON endpoints, which can also
 | `POST /api/plot/title` | SVG of a figure title alone (`text`, `$...$` as LaTeX; font `size` in pt), cropped to the text: the title of a subplot. |
 | `POST /api/plot/section` | 2D section of a 3D plot specification `spec`: the line from `start` to `end` (`"x, y"`), or at `angle` for polar coordinates; returns the plot specification `spec` and an SVG. |
 | `POST /api/plot/combine` | Combined 2D plot of `specs` with `title`, `legend_title`, `dual_y` and `ylabel`; with `check`, only its legend dimension, limit and whether the y-axis labels differ. |
-| `POST /api/wave_mixing/assert/exp` | Exponential form (LaTeX) of a Tab 3 result (`result_id`); `use_gain` for the gain form. |
+| `POST /api/wave_mixing/form` | Another display form (LaTeX) of a Tab 3 result (`result_id`): `form` `sum` (product-to-sum of the hyperbolic / trigonometric functions) or `exp` (exponentials); `use_gain` for the gain form. |
 | `POST /api/variable/save` | Save a Tab 2 / Tab 3 result (`result_id`) as the saved expression of definition `id`; returns its `stored` object (see below), or `status: expired` if the result is no longer kept. |
 | `POST /api/names/check` | Errors (`errors`, `''` for a valid name) of `names` as identifiers of new table entries of `workspace` (`tab2` / `tab3`): invalid identifiers, reserved names and preset objects. For the display texts `latex` of symbols and operators: their normalized LaTeX (`latex_keys`; alike displays give the same key) and the key of the preset symbol or initial operator displayed alike (`latex_presets`, `''` if none). |
 | `POST /api/variables/clear` | Drop the saved expressions kept for the Tab 2 or Tab 3 table (`workspace`: `tab2` / `tab3`), except the definition ids in `keep` (*Reset Defaults* keeps none; a table change keeps those still referenced). |
@@ -25,7 +25,7 @@ Calculation responses of Tab 2 and Tab 3 carry a `result_id` (the last 256 resul
 ### Table entries
 
 - Each entry of `symbols` and `operators` may carry its table `id` (the value of the saved expressions' `refs`) and `hidden` (no name: found only through `refs`).
-- `obj_id` names the object of a custom symbol (shared by the names of one symbol) or custom operator (default: its name, with its order appended if not 0). An object keeps one order for all requests of a server process: an entry of another order needs another `obj_id`. Different objects (symbols or operators) displayed alike are refused.
+- `obj_id` names the object of a custom symbol (shared by the names of one symbol) or custom operator (default: its name, with its order appended if not 0). An object keeps one order for all requests of a server process (until it has not been used for over 2000 other objects): an entry of another order needs another `obj_id`. Different objects (symbols or operators) displayed alike are refused.
 - Preset objects are named by the entries carrying their key: `builtin_key` of a symbol (`nlc`, `pm`, the coherent amplitudes, which keep their general definitions), `key` of an operator (`t`, `g`, `n_m` and `a_0`–`a_2` with `"type": "preset"`; `a_p`, `a_s`, `a_i` with `"type": "evolved_op"`). A key no entry carries is its own name.
 - Custom boson operators (`"type": "operator"`) take their `order`; fermions are of order 0.
 

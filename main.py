@@ -19,7 +19,7 @@ from calculator import (
     eval_wave_mixing,
     save_pf_result,
     save_result_variable,
-    exp_latex,
+    form_latex,
     PF_VARIABLES,
     WM_VARIABLES,
     check_input,
@@ -267,8 +267,9 @@ class AssertionRequest(WaveMixingRequest):
     seed_observed: bool = False
 
 
-class AssertExpRequest(BaseModel):
+class ResultFormRequest(BaseModel):
     result_id: str
+    form: Literal['sum', 'exp']
     use_gain: bool = False
 
 
@@ -340,10 +341,10 @@ def api_wave_mixing_check(req: WaveMixingRequest, client: str = Depends(_client)
     return check_input(**fields)
 
 
-@app.post("/api/wave_mixing/assert/exp")
+@app.post("/api/wave_mixing/form")
 @_calc
-def api_wave_mixing_assert_exp(req: AssertExpRequest):
-    return {"latex": exp_latex(req.result_id, req.use_gain)}
+def api_wave_mixing_form(req: ResultFormRequest):
+    return {"latex": form_latex(req.result_id, req.form, req.use_gain)}
 
 
 @app.post("/api/variable/save")

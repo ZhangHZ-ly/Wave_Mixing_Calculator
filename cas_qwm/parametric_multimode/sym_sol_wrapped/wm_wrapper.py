@@ -198,7 +198,6 @@ class WMWrapper:
             self._data = dr
             self.b_left = None
 
-        self._revision = self.processor.pe._revision
         self._grouped = truncate and not self.is_exact
 
     def _map_leaves(self, tree, fn):
@@ -216,13 +215,10 @@ class WMWrapper:
     @property
     def _coeffs(self):
         """Finite arithmetic uses OPFs. Exact expressions stay unexpanded."""
-        if self.is_exact:
+        if self.is_exact or self._grouped:
             return self._data
-        pe = self.processor.pe
-        if self._grouped and self._revision == pe._revision:
-            return self._data
-        # A change of processor orders or a tail substitution needs fresh grouping.
-        return self._map_leaves(self.dict_repr, lambda p: pe.expand_pf(p, self.order, True))
+        # a tail substitution needs fresh grouping
+        return self._map_leaves(self._data, lambda p: self.processor.pe.expand_pf(p, self.order, True))
 
     @property
     def dc(self) -> bool:
@@ -313,7 +309,7 @@ class WMWrapper:
     @property
     def lo(self):
         """Leading perturbative order of the expression (S.Infinity if it vanishes)."""
-        if self._lo is None or self._revision != self.processor.pe._revision:
+        if self._lo is None:
             lo_pf = self.processor.pe.lo_order_pf
             data = self._coeffs
             leaves = data.values() if self.b_left is None else (x for d in data.values() for x in d.values())
@@ -448,10 +444,9 @@ class WMWrapper:
         acc = min(self.order, order)
         if with_order:
             return ((w.with_order(acc, False), o) for o, w in self._parts(acc).items())
-        if acc == self.order and self._grouped and self._revision == self.processor.pe._revision:
+        if acc == self.order and self._grouped:
             return self
-        data = self._data if self._revision == self.processor.pe._revision else self.dict_repr
-        return WMWrapper(self.processor, data, self.b_left, acc)
+        return WMWrapper(self.processor, self._data, self.b_left, acc)
 
     def _parts(self, order):
         """Group both multimode and single-mode keys by absolute order."""
@@ -599,6 +594,8 @@ class WMWrapper:
         if alpha is None:
             alpha = alpha_0 if p.dc else alpha_2
         sub_dict = {p.nd.name: alpha}
+        if isinstance(alpha, Symbol):
+            p.pe.update({alpha: p.base_orders[p.nd.name]})
         acc = min(self.order, order)
 
         def _cohr_dict(d: dict) -> dict:

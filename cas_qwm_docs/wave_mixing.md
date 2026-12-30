@@ -58,10 +58,10 @@ Base processor shared by the wrappers and solvers of one process: it stores the 
 | Member | Description |
 |---|---|
 | `init_ops` | Input-operator wrappers at $t = 0$: `'a_0'`, `'a_1'`, `'a_2'` (and aliases `'a_p'`, `'a_s'`, `'a_i'`), the multimode canonical operator `'A'` and the multimode number operator `'N_t'`. |
-| `pe` | The processor's `PE`, shared by its solvers and wrappers; orders set by `pe.update` persist. |
+| `pe` | The processor's `PE`, shared by its solvers and wrappers. Set the orders of further symbols by `pe.update` before using them; [orders in use are fixed](pattern_perturb.md#pe--perturbative-expander). |
 | `expand_func_d(func, order=None, *ds, with_order=False)` | Perturbative expansion of `func(*ds)` with `WMWrapper` arguments (without arguments, of the constant `func()` by `PE.expand_expr`), up to the order it is accurate to, $l_f + \min_j(o_j - l_j)$, with $l_f$ the leading order of `func(*ds)` and $o_j, l_j$ the accuracy and leading orders of the inexact arguments. `order` caps it; it is required if all arguments are exact. |
 | `expand_subs(expr, subs, order)` | Perturbative expansion, up to `order`, of a commutative expression (e.g. a function of number operators) with the objects that are keys of `subs` (number operators, multimode number operators, symbols) replaced by `WMWrapper`-convertible values; returns a `WMWrapper`. A value whose leading part is a scalar / number-operator expression may enter any function (expanded by `expand_func_d`); the other values must enter polynomially. |
-| `p2s(expr, xs=(t_,), simp=None)` | Product-to-sum transformation of hyperbolic (dc) or trigonometric (fc) functions of time, grouping terms by time dependence. |
+| `time_simp(expr, xs=(t_,), rad=None, angles=False)` | Collects `expr` by the time variables as a polynomial in the hyperbolic (dc) or trigonometric (fc) functions of time, with cosh (cos) at most to the first power, and simplifies the coefficients. With a phase mismatch, pass `rad` $= 4g_c^2$ of the solver to merge the powers of this radicand. `angles=True` gives the functions of multiple angles instead (product-to-sum). |
 | `d_add(*ws)` | Sum of several wrappers, accurate to the lowest order of its terms (vanishing terms included). |
 | `d_mul(d0, d1, d2, mid=None, sc=False, order=S.Infinity)` | Accumulates the products of two `{tuple: PF}` dicts (with an optional middle operator `mid`) into `d0`; with a finite `order`, pairs whose leading orders already exceed it are skipped and every product is truncated there. |
 | `bd_swap`, `bp_swap`, `bt_swap`, `tp_swap`, `tcp_swap` | Commutation of single-mode operators, `PF` objects and multimode exponent tuples. |
@@ -85,7 +85,7 @@ Container of multimode wave-mixing expressions: the solver outputs are `WMWrappe
 
 Finite-order arithmetic stores an [OPF](pattern_perturb.md#opf---pattern-forms-grouped-by-order) at each multimode key. The wrapper handles the weak-field and multimode swaps, which preserve perturbative order. OPF handles the ordered products, including corrections from shifts of the strong number operator. Exact inputs stay in PF until a finite cutoff is known. The public `dict_repr` supplies summed PFs for serialization and evaluation.
 
-`WMProcessor.expand_func_d` and `PE.expand_func_pf` share Taylor expansion and derivative caching. The wrapper groups the result by absolute order for `expand(..., with_order=True)` and for cascaded evolution.
+`WMProcessor.expand_func_d` and `PE.expand_func_pf` share the Taylor expansion. The wrapper groups the result by absolute order for `expand(..., with_order=True)` and for cascaded evolution.
 
 Each wrapper records the order up to which it is accurate (`order`; $+\infty$ for an exact expression). A product of factors with leading orders $l_1, l_2$ and accuracy orders $o_1, o_2$ is accurate to $l_1 + l_2 + \min(o_1 - l_1,\, o_2 - l_2)$, a sum to the lowest order of its terms; terms beyond that order are dropped automatically.
 
@@ -151,7 +151,7 @@ Solutions of a solver:
 cosh(_t*χ*sqrt(N_(a_0)))*a_1 - I*a_0*N_(a_0)**(-1/2)*sinh(_t*χ*sqrt(N_(a_0)))*Dagger(a_2)
 
 >>> s.sol_expr(0, 1)        # pump up to the first depletion correction
-a_0*(1 + Σ(1 + N_(a_1) + N_(a_2))*N_(a_0)**(-1)/4 - Σ(1 + N_(a_1) + N_(a_2))*N_(a_0)**(-1)*cosh(2*_t*χ*sqrt(N_(a_0)))/4) + Σ(D(a_1)*D(a_2))*BP(a_0; 2)*(-_t*I*χ*N_(a_0)**(-1)/2 + I*N_(a_0)**(-3/2)*sinh(2*_t*χ*sqrt(N_(a_0)))/4) + Σ(a_1*a_2)*(-_t*I*χ/2 - I*N_(a_0)**(-1/2)*sinh(2*_t*χ*sqrt(N_(a_0)))/4)
+a_0*(1 - Σ(1 + N_(a_1) + N_(a_2))*N_(a_0)**(-1)*sinh(_t*χ*sqrt(N_(a_0)))**2/2) + Σ(D(a_1)*D(a_2))*BP(a_0; 2)*(-_t*I*χ*N_(a_0)**(-1)/2 + I*N_(a_0)**(-3/2)*sinh(_t*χ*sqrt(N_(a_0)))*cosh(_t*χ*sqrt(N_(a_0)))/2) + Σ(a_1*a_2)*(-_t*I*χ/2 - I*N_(a_0)**(-1/2)*sinh(_t*χ*sqrt(N_(a_0)))*cosh(_t*χ*sqrt(N_(a_0)))/2)
 
 >>> FWMSolver().sol_expr(1, 0)
 exp(-_t*I*χ*N_(a_0))*(-2*I*χ*BP(a_0; 2)*(Δk*(-Δk + 4*χ*N_(a_0)))**(-1/2)*sinh(_t*sqrt(Δk*(-Δk + 4*χ*N_(a_0)))/2)*Dagger(a_2) + (I*(Δk - 2*χ*N_(a_0))*(Δk*(-Δk + 4*χ*N_(a_0)))**(-1/2)*sinh(_t*sqrt(Δk*(-Δk + 4*χ*N_(a_0)))/2) + cosh(_t*sqrt(Δk*(-Δk + 4*χ*N_(a_0)))/2))*a_1)
@@ -168,7 +168,7 @@ n_m*N_(a_0)*sinh(_t*χ*sqrt(N_(a_0)))*N_(a_0)**(-1)*sinh(_t*χ*sqrt(N_(a_0)))
 >>> a0, a1, a2 = s.get_sol(1)
 >>> n0 = (a0.adjoint() @ a0).eval_vacuum(['a_1', 'a_2'])
 >>> n0.eval_coherent(1).expr                   # pump photon number, coherent pump, order 1
--n_m*cosh(2*_t*χ*Abs(alpha_0))/2 + n_m/2 + Abs(alpha_0)**2
+-n_m*sinh(_t*χ*Abs(alpha_0))**2 + Abs(alpha_0)**2
 ```
 
 The last result is the pump depletion $\langle \hat N_0(t)\rangle = |\alpha_0|^2 - n_m \sinh^2(\chi t |\alpha_0|)$.
@@ -251,16 +251,16 @@ res = cascade(w, s, order, t=Symbol('t_c', positive=True))   # loss, then a prec
 ## Differential-equation helpers
 
 ```python
-p2s(expr, x, h=True, subs=None)
-dsolve_pm1(rhs, x, h=True, f0=0, subs=None)
-dsolve_pm2(rhs, x, h=True, f0=0, df0=0, subs=None)
+p2s(expr, x, h=True)
+dsolve_pm1(rhs, x, h=True, f0=0)
+dsolve_pm2(rhs, x, h=True, f0=0, df0=0)
 ```
 
-Closed-form solvers for the linear ODEs that appear in the order-by-order solution, with sources of the form $\sum x^{\text{deg}}\, F(n_k x)$, $F \in \{\cos, \sin, \cosh, \sinh\}$. The flag `h` selects hyperbolic (`True`) or trigonometric (`False`) functions.
+Closed-form solutions of the linear ODEs that appear in the order-by-order solution. The source `rhs` is a polynomial in $x$ and in $\sinh, \cosh$ (`h=True`) or $\sin, \cos$ (`h=False`) of integer multiples of $x$; its coefficients do not depend on $x$. The solution is a polynomial in $x$, $\sinh x$, $\cosh x$ (or $\sin x$, $\cos x$), with $\cosh x$ ($\cos x$) at most to the first power.
 
-| Function | Solves |
+| Function | Result |
 |---|---|
-| `p2s` | Product-to-sum rewriting of the (hyperbolic) trigonometric functions of `x`. |
+| `p2s` | Product-to-sum form of `expr` in the functions of $x$, e.g. for the coefficients of a wrapper: `w.apply(lambda e: p2s(e, t_))`. Arguments that are not integer multiples of each other are not combined. |
 | `dsolve_pm1` | $f'(x) = \text{rhs}$, $f(0) = f_0$. |
 | `dsolve_pm2` | $f''(x) \mp f(x) = \text{rhs}$ (`−` for `h=True`, `+` for `h=False`), $f(0) = f_0$, $f'(0) = f'_0$. |
 
@@ -268,13 +268,15 @@ Closed-form solvers for the linear ODEs that appear in the order-by-order soluti
 >>> from cas_qwm import p2s, dsolve_pm1, dsolve_pm2
 >>> from sympy import symbols, sinh, cosh
 >>> x = symbols('x')
->>> p2s(sinh(x)*cosh(x), x)
-sinh(2*x)/2
+>>> p2s(sinh(x)**3*cosh(x), x)
+-sinh(2*x)/4 + sinh(4*x)/8
 >>> dsolve_pm1(x*cosh(2*x), x)
-x*sinh(2*x)/2 - cosh(2*x)/4 + 1/4
->>> dsolve_pm2(sinh(2*x), x, True, 0, 0)       # f'' - f = sinh(2x), f(0) = f'(0) = 0
--2*sinh(x)/3 + sinh(2*x)/3
+x*sinh(x)*cosh(x) - sinh(x)**2/2
+>>> dsolve_pm2(sinh(2*x), x)       # f'' - f = sinh(2x), f(0) = f'(0) = 0
+2*sinh(x)*cosh(x)/3 - 2*sinh(x)/3
 ```
+
+`TimePolys` converts between SymPy expressions and these polynomials; `WMProcessor.time_polys` sets it up for wave-mixing coefficients.
 
 ## Grouped evaluation — `cas_qwm.parametric_multimode.grouped_evaluation`
 

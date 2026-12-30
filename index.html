@@ -346,6 +346,9 @@ window.addEventListener('error', function(e) {
             <button id="wm-gain-toggle-btn" class="btn btn-secondary btn-sm" onclick="toggleWmGainDisplay()">
               Display in terms of gain
             </button>
+            <button id="wm-sum-btn" class="btn btn-secondary btn-sm" onclick="toggleWmSumDisplay()">
+              Product-to-sum in hyperbolic functions
+            </button>
             <button class="btn btn-secondary btn-sm" onclick="copyLatex(currentWmLatex)">
               Copy LaTeX
             </button>
@@ -485,7 +488,10 @@ window.addEventListener('error', function(e) {
               <button id="assert-gain-toggle-btn" class="btn btn-secondary btn-sm" onclick="toggleAssertGainDisplay()">
                 Display in terms of gain
               </button>
-              <button id="assert-exp-toggle-btn" class="btn btn-secondary btn-sm" onclick="toggleAssertExpDisplay()">
+              <button id="assert-sum-btn" class="btn btn-secondary btn-sm" onclick="toggleAssertForm('sum')">
+                Product-to-sum in hyperbolic functions
+              </button>
+              <button id="assert-exp-btn" class="btn btn-secondary btn-sm" onclick="toggleAssertForm('exp')">
                 Display in exponentials
               </button>
               <button class="btn btn-secondary btn-sm" onclick="copyLatex(currentAssertLatex)">
@@ -598,7 +604,8 @@ window.addEventListener('error', function(e) {
           <div id="plot-footer" class="output-footer" hidden>
             <div id="plot-expr-actions" class="btn-group">
               <button id="plot-result-gain-btn" class="btn btn-secondary btn-sm" onclick="togglePlotResultGain()">Display in terms of gain</button>
-              <button id="plot-result-exp-btn" class="btn btn-secondary btn-sm" onclick="togglePlotResultExp()">Display in exponentials</button>
+              <button id="plot-result-sum-btn" class="btn btn-secondary btn-sm" onclick="togglePlotResultForm('sum')">Product-to-sum in hyperbolic functions</button>
+              <button id="plot-result-exp-btn" class="btn btn-secondary btn-sm" onclick="togglePlotResultForm('exp')">Display in exponentials</button>
               <button class="btn btn-secondary btn-sm" onclick="copyLatex(plotResultLatex)">Copy LaTeX</button>
               <button id="plot-table-btn" class="btn btn-success btn-sm" onclick="openSaveAnswerModal('plot')">Save to Table</button>
             </div>

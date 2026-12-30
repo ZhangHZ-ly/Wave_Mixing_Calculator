@@ -104,8 +104,9 @@ Further types are added to one of these kind by `register` — see the class met
 
 | Method | Description |
 |---|---|
-| `update(orders, clear=False, keep_cache=False)` | Add / change orders of symbols or modes (an order of 0 removes the entry); `clear=True` first drops all previous assumptions. Registered types are kept. A change clears the caches; with `keep_cache=True`, new entries do not (for objects not expanded yet). The `assumptions` dict is replaced rather than changed, so one `PE` can serve several threads. |
-| `register(type, category, ...)` | Teach the expander the order rule of a new expression kind (`'c'` constant, `'s'` symbol, `'p'` pattern). |
+| `update(orders, clear=False)` | Set the orders of symbols or modes (an order of 0 removes the entry); `clear=True` first drops all previous ones. Registered types are kept. An order already used by an expansion is fixed (`ValueError`), see below. |
+| `discard(*keys)` | Remove symbols or modes that are no longer needed, also if their orders are in use, and drop the caches. Expansions and OPFs containing them must not be used further. |
+| `register(type, category, ...)` | Teach the expander the order rule of a new expression kind (`'c'` constant, `'s'` symbol, `'p'` pattern), before the kind is used. |
 | `expand_expr(expr, n)` | Generator of `(term, order)` pairs up to order `n` (kept per `(expr, n)` until the orders change). |
 | `leading_order(expr)` | `(leading_term, order)`. |
 | `expand_pf(pf, n, with_order=False)` | Expand a PF or expression through order `n`. Returns the summed `PF` by default and an `OPF` with `with_order=True`. An existing OPF is truncated to at most its known accuracy. |
@@ -116,10 +117,25 @@ Further types are added to one of these kind by `register` — see the class met
 | `cohr_avr(expr, cohr_dict, n)` / `cohr_pf(pf, cohr_dict, n)` | Expectation value under coherent states `{mode: alpha}`, expanded up to order `n`. |
 | `loss_avr(expr, eta_dict, n)` / `loss_pf(pf, eta_dict, n)` | Loss on the modes of `eta_dict` (`{mode: η}`, transmissions of order 0): each mode mixed with vacuum at a beam splitter, $a \to \sqrt\eta\,a + \sqrt{1-\eta}\,v$, the vacuum traced out, up to order `n`. |
 | `handle_order_limits(handle, n_args=1)` | Analyse the order constraints of a function handle. |
-| `copy(cache=False)` | Copy of the expander. |
+| `copy(cache=False)` | Copy of the expander. Without the caches, all its orders can be changed. |
 | `clear_cache()` | Drop the cached leading orders and expansions. |
 
-Each cache (leading orders, expression expansions, ordered PF products and expansions, Taylor derivatives) holds two generations of `cache_cap` entries. A full generation replaces the previous one and hits move back to the current generation. Use `cache_rotate=False` to discard a full generation immediately, `cache_cap=None` for unbounded storage or `cache_cap=0` to disable caching. Both settings can be changed on the expander.
+Each cache (leading orders, expression expansions, ordered PF products) holds two generations of `cache_cap` entries. A full generation replaces the previous one and hits move back to the current generation. Use `cache_rotate=False` to discard a full generation immediately, `cache_cap=None` for unbounded storage or `cache_cap=0` to disable caching. Both settings can be changed on the expander.
+
+**Orders in use are fixed.** Entries can be added at any time, but an order that an expansion has used, also as the default 0, cannot change: a truncated expansion does not show which terms it dropped, so it cannot be corrected afterwards. Caches and existing OPFs therefore stay valid. For other orders, update a copy and expand the original expression again:
+
+```python
+>>> x = Symbol('x')
+>>> pe = PE({x: 1})
+>>> pe.expand_pf(1 + x, 0).expr()
+1
+>>> other = pe.copy()
+>>> other.update({x: 0})                              # pe.update({x: 0}) raises ValueError
+>>> other.expand_pf(1 + x, 0).expr()
+x + 1
+```
+
+`cohr_avr` and `cohr_pf` give the coherent modes and amplitudes a negative order. If they are in use with another order, a copy is used internally and the expander stays unchanged.
 
 ```python
 >>> from cas_qwm import PE
@@ -163,14 +179,14 @@ eta*BP(a; 2)
 
 Here $aa^\dagger=N_a+1$. The shift generates the order-zero term. Each ordered PF pair is multiplied once while cached. A higher cutoff expands that product again to include new shift terms. Reversing the factors uses a different entry.
 
-When a number shift changes an argument such as $x\sqrt{N+1}$ to $x\sqrt{N+2}$, the Taylor coefficients depend on the shift. The derivatives of the outer function can be shared before substitution. Each expander retains these derivatives through the highest order reached, subject to its cache capacity. Extending an expansion differentiates the cached partial derivative for the preceding order. The substituted coefficients remain specific to each shift.
+When a number shift changes an argument such as $x\sqrt{N+1}$ to $x\sqrt{N+2}$, the Taylor coefficients depend on the shift, and each shift is cached as an expression of its own.
 
 To iterate over grouped terms, use `A.dict_repr.items()` for `(order, PF)` pairs. The old `expand_pf(..., with_order=True)` generator could yield several terms at the same order.
 
 * `A.lo` is the lowest occupied order, or `oo` for an empty expansion. Addition keeps the smaller cutoff. Multiplication keeps $\min(k_A+\ell_B,k_B+\ell_A)$ for nonzero factors with cutoffs $k$ and leading orders $\ell$. Plain PFs and expressions are exact operands. For an OPF starting at $a$ and known through $k$, and an exact PF starting at $b$, either product is accurate through $k+b$. The OPF's expander therefore expands the PF through $k+b-a$ before multiplication. Factor order is preserved. In a mixed `pf_add`, the lowest finite accuracy determines the cutoff.
 * Use `A.adjoint_mul(B)` for $A^\dagger B$ with both shifts expanded together. Nonnegative integer powers use repeated squaring. Other powers use the same Taylor expansion as `pe.expand_func_pf`.
 * `A.expand(k)` can only lower the cutoff. `A.with_order(k)` explicitly assumes zero corrections when raising it. `A.pf()` sums the known orders into a PF and drops the accuracy information. `A.expr()` converts the sum to an expression.
-* Combine OPFs from the same expander. If its order rules change, expand the original inputs again. Clearing caches leaves existing expansions valid.
+* Combine OPFs from the same expander. Clearing its caches leaves existing expansions valid.
 
 ## `perturb_rec`
 

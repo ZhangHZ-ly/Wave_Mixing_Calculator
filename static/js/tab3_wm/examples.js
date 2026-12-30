@@ -23,10 +23,9 @@ function wmExamples() {
     field('wm-order').value = order;
     field('wm-input').value = source;
     wmUseGain = assertUseGain = true;
-    assertUseExp = false;
+    wmForm = assertForm = '';
     setGainToggleLabel('wm-gain-toggle-btn', true);
     setGainToggleLabel('assert-gain-toggle-btn', true);
-    field('assert-exp-toggle-btn').textContent = 'Display in exponentials';
     clearWmAssertions();
     onWmCascadeToggle(false);
     onWmProcessChange();
@@ -98,7 +97,7 @@ function wmExamples() {
   const balance = {
     title: 'Photon balance in FWM', finalAction: 'assert-calculate',
     meaning: String.raw`Four-wave mixing consumes two pump photons per signal-idler pair.
-      With a coherent pump and both weak inputs in vacuum, \(\langle\Delta N_p\rangle=n_m(1-\cosh 2g)=-2n_m\sinh^2 g\).
+      With a coherent pump and both weak inputs in vacuum, \(\langle\Delta N_p\rangle=-2n_m\sinh^2 g\).
       One signal mode carries \(\sinh^2 g\) photons on average. The factor of two counts the two pump photons, and \(n_m\) counts the pairs.`,
     instructions: `Save the evolved pump change as <code>${depletion}</code>. Use <ui>Input State Assertions</ui> to compare it with the mean photon number of one signal mode.
       The <code>*</code> product selects one mode within a multimode calculation. <ui>Single-mode</ui> instead changes the entire calculation to one pair.`,
@@ -111,7 +110,7 @@ function wmExamples() {
         field('wm-input').value = depletion;
         vacuum();
       }],
-      [assertion, String.raw`"Calculate under Assertions" gives \(n_m(1-\cosh 2g)\). Its negative sign indicates a loss of pump photons.`, average],
+      [assertion, String.raw`"Calculate under Assertions" gives \(-2n_m\sinh^2 g\). Its negative sign indicates a loss of pump photons.`, average],
       ['#wm-input', String.raw`Use "*" to select one signal mode. With vacuum input, its output photon number equals its change.`, el => {
         el.value = `dag(${signal})*${signal}`;
       }],
@@ -122,7 +121,7 @@ function wmExamples() {
         onWmPresetChange();
       }],
       [wmControls, 'Recalculate the saved operator. The sums over mode pairs have disappeared.', () => evolve()],
-      [assertion, String.raw`With the same assertions, one pair gives \(1-\cosh 2g\). The multimode factor \(n_m\) is gone.`, average]
+      [assertion, String.raw`With the same assertions, one pair gives \(-2\sinh^2 g\). The multimode factor \(n_m\) is gone.`, average]
     ]
   };
   // Equal stages with vacuum weak inputs give Nc = 2 Ns (1 + Ns)(1 + cos(phi)).
