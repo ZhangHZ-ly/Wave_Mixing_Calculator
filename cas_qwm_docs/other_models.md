@@ -99,25 +99,25 @@ All nine (weak mode, target) combinations were checked up to order $2$ (weak pum
 2.94782630151328
 ```
 
-### Elliptic functions and the Lamé equation — `cas_qwm.jacobi.dsolve_lame`
+### Lamé equation in elliptic or hyperbolic functions — `cas_qwm.dsolve_lame`
 
-Write $s=\mathrm{sn}(u\mid m)$, $c=\mathrm{cn}(u\mid m)$, $d=\mathrm{dn}(u\mid m)$ and $E(u)=\int_0^u d(v)^2\,dv$. The solver collects like terms after substituting $c^2=1-s^2$ and $d^2=1-ms^2$. For example, $s'=cd$ gives $(s')^2=1-(1+m)s^2+ms^4$. This representation lets the solver compare coefficients directly.
+`JACOBI` works with $s, c, d=\mathrm{sn}, \mathrm{cn}, \mathrm{dn}(u\mid m)$ and $E(u)=\int_0^u d(v)^2\,dv$, `HYPERBOLIC` with $S, C = \sinh u, \cosh u$ (the case $m = 1$, negative powers of $C$ allowed). Both are `LameFunctions` with the same members, and like terms are collected with $c^2=1-s^2$, $d^2=1-ms^2$ or $S^2 = C^2 - 1$. The module also exports the parameter symbol `m` and the corresponding coefficient `M`.
 
-| Name | Description |
+| Member | Description |
 |---|---|
-| `m`, `R`, `M` | The parameter symbol, the polynomial representation used for collecting terms, and the coefficient corresponding to $m$. |
-| `red(f)`, `mul(f, g)` | Collect like terms after applying the Jacobi identities, or multiply and collect in one step. |
-| `diff_u(f)`, `diff_m(f)`, `diff_um(f, a, b)` | $\partial_u$, $\partial_m$, and the cached $\partial_u^a\partial_m^b$. |
-| `conj(f)`, `at0(f)` | Complex conjugate, value at $u = 0$. |
-| `antideriv(f)`, `integrate0(f)` | Antiderivative in $u$ and $\int_0^u$, by the recurrence of $\int\mathrm{sn}^{2k}$ and integration by parts; `ObstructionError` if the recurrence cannot express the integral in these functions (e.g. $\int E\,du$). |
-| `LAME`, `lame(V)` | Closed-form fundamental solutions of the Lamé equations $y'' = V y$ that occur, keyed by $(\nu, h)$; lookup by the potential $V = \nu(\nu+1)m s^2 - h$. |
+| `R` | The polynomials used for collecting terms, in the generators $(n, u, E, s, c, d, j)$ or $(n, u, S, C, j)$. |
+| `red(f)`, `mul(f, g)` | Collect like terms, or multiply and collect in one step. |
+| `diff_u(f)` | $\partial_u$. `JACOBI` also has $\partial_m$ (`diff_m`) and the cached $\partial_u^a\partial_m^b$ (`diff_um(f, a, b)`). |
+| `at0(f)` | Value at $u = 0$. |
+| `antideriv(f)`, `integrate0(f)` | Antiderivative in $u$ and $\int_0^u$; `ObstructionError` if the integral is outside the function set (e.g. $\int E\,du$, $\int\tanh u\,du$). |
+| `LAME`, `lame(V)` | Closed-form fundamental solutions of the equations $y'' = V y$ that occur, keyed by $(\nu, h)$ for $V = \nu(\nu+1)m s^2 - h$, or by $(a, b)$ for $V = a - b/C^2$; lookup by $V$. |
 | `solve_lame(V, S, y0, dy0)` | Solution of $y'' - V y = S$, $y(0) = y_0$, $y'(0) = y'_0$, by variation of constants. |
-| `evaluate(f, m, values)` | Numerical value at the parameter `m` and the generator values $(n, u, E, s, c, d, j)$ (e.g. mpmath numbers). |
+| `evaluate(f, values, m)` | Numerical value at the generator values and the parameter `m` (e.g. mpmath numbers). |
 
 ```python
->>> from cas_qwm.jacobi.dsolve_lame import R, M, solve_lame
->>> n, u, E, s, c, d, j = R.gens
->>> y = solve_lame(2*M*s**2 - 1, c, 0, 0)       # y'' = (2m sn² - 1) y + cn, y(0) = y'(0) = 0
+>>> from cas_qwm.dsolve_lame import JACOBI, M
+>>> n, u, E, s, c, d, j = JACOBI.R.gens
+>>> y = JACOBI.solve_lame(2*M*s**2 - 1, c, 0, 0)       # y'' = (2m sn² - 1) y + cn, y(0) = y'(0) = 0
 >>> y.as_expr()
 E**2*c/(2*m**2 - 2*m) + E*c*u/m - E*d*s/(m**2 - m) + c*s**2/(2*m - 2) + c*u**2*(m - 1)/(2*m) - d*s*u/m
 ```
@@ -147,9 +147,9 @@ The module also provides the LSeries operations `ls_add`, `ls_mul` (truncated), 
 ```python
 >>> from cas_qwm import PF, a_s
 >>> from cas_qwm.op_pattern import BosonNum
->>> from cas_qwm.jacobi.dsolve_lame import R
+>>> from cas_qwm.dsolve_lame import JACOBI
 >>> from cas_qwm.jacobi import EllipticAlgebra, EllipticExpansion
->>> n, u, E, s, c, d, j = R.gens
+>>> n, u, E, s, c, d, j = JACOBI.R.gens
 >>> nops = [BosonNum(x) for x in ('a_0', 'a_1', 'a_2')]
 >>> alg = EllipticAlgebra(nops, (1, 1, 0), (1, 0, 1), (1, 0, 0))   # weak pump
 >>> from sympy import symbols, diff
@@ -165,6 +165,39 @@ The module also provides the LSeries operations `ls_add`, `ls_mul` (truncated), 
 >>> alg.to_expr(alg.to_ls(t, 2))
 -sn**2 + λ**2*(E*cn*dn*sn/(2*m**2 - 2*m) + cn*dn*sn*u/(2*m) + sn**4/(2*m - 2) - sn**2/(2*m - 2)) + 1
 ```
+
+## Second-harmonic generation — `cas_qwm.shg`
+
+Single-mode $H = \frac{\hbar\chi}{2}(a_1^2 a_0^\dagger + a_1^{\dagger 2} a_0)$ with a **strong fundamental** $a_1$ (order $-1$) and a weak input of the second harmonic $a_0$ (order $0$). With the conserved $L = \hat N_1/2 + \hat N_0$, $u = \chi t\sqrt L$ and $\lambda = L^{-1/2}$, the leading order is
+
+$$a_1 \to \frac{a_1}{\cosh u}, \qquad a_0 \to -\frac{i\lambda}{2}\tanh u\; a_1^2 .$$
+
+The corrections follow from the recursion of `TWMDualSolver` at $m = 1$, where the Jacobi functions become hyperbolic: the coefficients are polynomials in $u$, $\sinh u$, $\cosh^{\pm1} u$ and $n = \hat N_0$.
+
+`SHGSolver()` has the methods of [`TWMDualSolver`](#twmdualsolver), with these differences:
+
+- `target` is `0` ($a_0$) or `1` ($a_1$); Fock states are `(n_0, n_1)`.
+- `symbols()` gives $L$, $n$ and $u$; `explicit=False` writes the result in `λ`, `u`, `n`.
+
+`exact_shg_apply(target, (n_0, n_1), chi_t)` is the exact numerical reference.
+
+```python
+>>> from cas_qwm import SHGSolver
+>>> s = SHGSolver()
+>>> s.sol_expr(0, 0, explicit=False)     # second harmonic, accurate up to the first correction
+λ**4*(-u*sinh(u)/(8*cosh(u)) + 1/8 - 1/(8*cosh(u)**2))*Dagger(a_0)*BP(a_1; 4) - I*λ*sinh(u)*BP(a_1; 2)/(2*cosh(u)) + (-u*sinh(u)/(2*cosh(u)) + 1/2 + 1/(2*cosh(u)**2))*a_0
+```
+
+**Range of validity.** The expansion parameter is $e^u/\sqrt{N_1}$. The solution therefore covers nearly complete conversion (at $N_1 = 3200$, $u = 3$ only 1 % of the fundamental is left), but not the later return of the energy to the fundamental. Errors $\|(a_1^\text{exact} - a_1^\text{pert})|0, N_1\rangle\|/\sqrt{N_1}$ for $N_1 = 3200$:
+
+| $u$ | $e^u/\sqrt{N_1}$ | order $-1$ | $0$ | $1$ | $2$ | $4$ |
+|---|---|---|---|---|---|---|
+| 1 | 0.05 | 5.2e-3 | 6.0e-5 | 1.0e-6 | 1.6e-8 | 1.1e-11 |
+| 3 | 0.36 | 6.3e-2 | 1.8e-3 | 2.8e-4 | 1.8e-5 | 2.7e-7 |
+| 4 | 0.97 | 1.7e-1 | 8.1e-3 | 4.8e-3 | 5.1e-4 | 5.0e-5 |
+| 5 | 2.6 | 4.1e-1 | 7.5e-2 | 7.3e-2 | 2.8e-2 | 1.6e-2 |
+
+A strong pump at the second-harmonic frequency (degenerate down-conversion) is covered by `TWMSolver` with [`assert_mode_number(degenerate=True)`](wave_mixing.md).
 
 ## OPO steady state — `cas_qwm.opo`
 

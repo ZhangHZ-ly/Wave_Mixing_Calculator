@@ -97,7 +97,9 @@ The package is organised in three layers; each layer only depends on the ones ab
 | 1 | `cas_qwm.op_pattern` | Single-mode operator patterns (`BosonPat`, `FermionPat`), number operators (`BosonNum`), number shifts and commutators. |
 | 2 | `cas_qwm.pattern_perturb` | Pattern-form reordering (`pf`), the `PF` algebra, perturbative expansion (`PE`). |
 | 3 | `cas_qwm.parametric_multimode` | The `sym_sol_wrapped` subpackage: multimode operators, wave-mixing processors (`WMProcessor`), solvers (`TWMSolver`, `FWMSolver`) and the `WMWrapper` algebra, re-exported by `parametric_multimode` together with the ODE helpers (`TimePolys`, `p2s`, `dsolve_pm1`, `dsolve_pm2`); the `numeric` subpackage for the exact numerical evolution of given states; the experimental `high_depletion` subpackage (loaded on first use). |
-| – | `cas_qwm.jacobi`, `cas_qwm.twm_dual_stimulated` | Jacobi functions, the Lamé solver and the expansion of shifted `PF` coefficients by operator key. `TWMDualSolver` applies them to single-mode three-wave mixing with two strong inputs. |
+| – | `cas_qwm.jacobi`, `cas_qwm.twm_dual_stimulated` | Jacobi functions and the expansion of shifted `PF` coefficients by operator key. `TWMDualSolver` applies them to single-mode three-wave mixing with two strong inputs. |
+| – | `cas_qwm.dsolve_lame` | Closed-form Lamé solver in Jacobi or hyperbolic functions, used by `TWMDualSolver` and `SHGSolver`. |
+| – | `cas_qwm.shg` | `SHGSolver`: second-harmonic generation from a strong fundamental, the same recursion in hyperbolic functions. |
 | – | `cas_qwm.opo`, `cas_qwm.schwinger` | Adjoint Lindbladian on normally ordered symbols and the OPO steady state (`AdjointLindblad`, `stationary_moments`, `OPO`); collective spins in Schwinger bosons (`Schwinger`). |
 
 ## Printing conventions
@@ -126,6 +128,7 @@ Every name below can be imported directly from `cas_qwm`.
 | `parametric_multimode.grouped_evaluation` | `curves`, `surface`, `Curves`, `Surface`, `U`, `V` (only from this module) |
 | `jacobi` | `jacobi_sn`, `jacobi_cn`, `jacobi_dn`, `jacobi_epsilon` |
 | `twm_dual_stimulated` | `TWMDualSolver`, `exact_fock_apply` |
+| `shg` | `SHGSolver`, `exact_shg_apply` |
 | `opo` | `AdjointLindblad`, `stationary_moments`, `OPO` |
 | `schwinger` | `Schwinger` |
 

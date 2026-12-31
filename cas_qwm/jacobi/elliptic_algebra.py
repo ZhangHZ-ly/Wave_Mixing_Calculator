@@ -18,18 +18,19 @@ from sympy.core.symbol import Symbol
 from sympy.functions.elementary.miscellaneous import sqrt
 from sympy.matrices import Matrix
 from sympy.polys.domains import QQ
+from ..dsolve_lame import m as _m, M, JACOBI, conj
 from ..op_pattern.boson_pattern import BosonNum
 from ..pattern_perturb import PE, PF, OPF
 from .jacobi import jacobi_sn, jacobi_cn, jacobi_dn, jacobi_epsilon
-from .dsolve_lame import m as _m, R, M, mul, red, conj, diff_um, evaluate
 
 __all__ = ['ls_add', 'ls_mul', 'ls_scale', 'ls_map', 'EllipticTail', 'EllipticAlgebra', 'EllipticExpansion']
 
-_n, _u, _E, _s, _c, _d, _j = R.gens
+R = JACOBI.R
+_n, _u = R.gens[:2]
 
 
 # ============================================================================================
-# λ-series: {p: ring element} = Σ λ^p f_p
+# λ-series: {p: ring element} = Σ λ^p f_p; space: the LameFunctions of the f_p
 # ============================================================================================
 
 def ls_add(*fs):
@@ -37,7 +38,7 @@ def ls_add(*fs):
     out = {}
     for f in fs:
         for p, r in f.items():
-            v = out.get(p, R.zero) + r
+            v = out[p] + r if p in out else r
             if v:
                 out[p] = v
             else:
@@ -45,14 +46,16 @@ def ls_add(*fs):
     return out
 
 
-def ls_mul(f, g, maxp):
+def ls_mul(f, g, maxp, space=JACOBI):
     """Product of LSeries, truncated at λ^maxp."""
     out = {}
     for p, r in f.items():
         for q, h in g.items():
             if p + q > maxp:
                 continue
-            v = out.get(p + q, R.zero) + mul(r, h)
+            v = space.mul(r, h)
+            if p + q in out:
+                v += out[p + q]
             if v:
                 out[p + q] = v
             else:
@@ -60,12 +63,12 @@ def ls_mul(f, g, maxp):
     return out
 
 
-def ls_scale(f, r, dp=0):
+def ls_scale(f, r, dp=0, space=JACOBI):
     """λ^dp r f for a ring element r."""
-    identity = r == R.one
+    identity = r == 1
     out = {}
     for p, v in f.items():
-        w = red(v) if identity and R.is_element(v) else mul(v, r)
+        w = space.red(v) if identity else space.mul(v, r)
         if w:
             out[p + dp] = w
     return out
@@ -177,6 +180,7 @@ class EllipticAlgebra:
     L_X, L_Y, n given by the integer coefficient tuples `lx`, `ly`, `ln` over `nops` and
     m = eps L_X / L_Y.
     """
+    space = JACOBI
 
     def __init__(self, nops, lx, ly, ln, eps=1):
         self.nops = tuple(nops)
@@ -202,7 +206,7 @@ class EllipticAlgebra:
             return {p: r.compose(_n, _n + dn) if dn else r}
         # Acting on λ^q f, the directional derivative raises q by two.
         # The weak occupation is translated exactly, independently of this derivative.
-        out, f = {}, r
+        out, f, diff_um = {}, r, JACOBI.diff_um
         for i in range(K + 1):
             if i:
                 q = p + 2 * (i - 1)
@@ -223,7 +227,7 @@ class EllipticAlgebra:
             if p > maxp:
                 continue
             for q, v in self.shift_ring(r, p, dLX, dLY, dn, (maxp - p) // 2).items():
-                w = out.get(q, R.zero) + v
+                w = out[q] + v if q in out else v
                 if w:
                     out[q] = w
                 else:
@@ -235,7 +239,7 @@ class EllipticAlgebra:
         """The PF coefficient of an LSeries f (1 and 0 stay numbers)."""
         if not f:
             return S.Zero
-        if f == {0: R.one}:
+        if f == {0: 1}:
             return S.One
         return EllipticTail(Integer(_tail_id(self.sig, f)), *self.nops)
 
@@ -250,7 +254,7 @@ class EllipticAlgebra:
         if e.is_Mul:
             c, rest = e.as_coeff_mul()
             if c != 1 and len(rest) == 1:
-                return ls_scale(self.series(rest[0]), self.to_ls(c, 0)[0])
+                return ls_scale(self.series(rest[0]), self.to_ls(c, 0)[0], space=self.space)
         raise ValueError(f'not a canonical coefficient: {e}')
 
     def map(self, e, fn):
@@ -275,7 +279,8 @@ class EllipticAlgebra:
         """LSeries of a recognized expression, truncated at λ^maxp."""
         if e.is_number:
             re, im = e.as_real_imag()
-            r = R(QQ.convert(re)) + R(QQ.convert(im)) * _j
+            R = self.space.R
+            r = R(QQ.convert(re)) + R(QQ.convert(im)) * R.gens[-1]
             return {0: r} if r and maxp >= 0 else {}
         if isinstance(e, EllipticTail):
             dN = tuple(int(x - n0) for x, n0 in zip(e.args[1:], self.nops))
@@ -286,11 +291,11 @@ class EllipticAlgebra:
             return ls_add(*(self.to_ls(x, maxp) for x in e.args))
         # every factor is needed through the same relative order
         rel = maxp - self._lo(e)
-        res, lo = {0: R.one}, 0
+        res, lo = {0: self.space.R.one}, 0
         for x in e.args if e.is_Mul else (e.base,) * int(e.exp):
             p = self._lo(x)
             lo += p
-            res = ls_mul(res, self.to_ls(x, p + rel), lo + rel)
+            res = ls_mul(res, self.to_ls(x, p + rel), lo + rel, self.space)
         return res
 
     def _match(self, e):
@@ -351,4 +356,4 @@ class EllipticAlgebra:
         lam = 1 / mpmath.sqrt(LY)
         gv = [n, uval, jacobi_epsilon._mp(uval, mval)] + \
              [mpmath.ellipfun(k, uval, m=mval) for k in ('sn', 'cn', 'dn')] + [mpmath.mpc(0, 1)]
-        return lambda f: sum(lam**p * evaluate(r, mval, gv) for p, r in f.items())
+        return lambda f: sum(lam**p * JACOBI.evaluate(r, gv, mval) for p, r in f.items())

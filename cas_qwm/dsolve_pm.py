@@ -1,7 +1,7 @@
 """
 Time dependence of the perturbative wave-mixing solutions as polynomials in x, s = sinh(x) (sin(x)) and
 c = cosh(x) (cos(x)), where c² = 1 ± s² leaves at most one factor c, like the Jacobi functions in
-jacobi/dsolve_lame.py.
+dsolve_lame.py.
 """
 from functools import cache
 from sympy.core.singleton import S

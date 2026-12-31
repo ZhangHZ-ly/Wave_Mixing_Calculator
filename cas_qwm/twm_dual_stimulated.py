@@ -37,13 +37,13 @@ from sympy.core.singleton import S
 from sympy.physics.quantum.dagger import Dagger
 from .op_pattern.boson_pattern import BosonNum
 from .pattern_perturb import PF, OPF, pf_add
-from .jacobi.dsolve_lame import R, red, mul, diff_u, conj, solve_lame
+from .dsolve_lame import JACOBI, conj
 from .jacobi.elliptic_algebra import EllipticAlgebra, EllipticExpansion, ls_add, ls_scale, ls_map
 from .wm_variables import a_p, a_s, a_i, t_, nlc
 
 __all__ = ['TWMDualSolver', 'exact_fock_apply']
 
-_n, _u, _E, _s, _c, _d, _j = R.gens
+_s, _c, _d = JACOBI.R.gens[3:6]
 _OPS = (a_p, a_s, a_i)
 _NOPS = tuple(BosonNum(op.name) for op in _OPS)
 _MODES = {'p': 0, 's': 1, 'i': 2, 0: 0, 1: 1, 2: 2, a_p.name: 0, a_s.name: 1, a_i.name: 2}
@@ -63,11 +63,11 @@ def _exps(key):
 
 
 # target mode -> (coefficients of (N_0, N_1, N_2) and constant of the conserved linear
-# coefficient c, cubic coefficient κ, exponents of the partner product in ȧ(0) = -iχ partner)
+# coefficient c, cubic coefficient κ, exponents of the partner product in ȧ(0) = -iχ r partner, r)
 _TARGET = {
-    0: ((-2, -1, -1), -1, 2, (0, 1, 1)),
-    1: ((1, 2, -1), 0, -2, (1, 0, -1)),
-    2: ((1, -1, 2), 0, -2, (1, -1, 0)),
+    0: ((-2, -1, -1), -1, 2, (0, 1, 1), 1),
+    1: ((1, 2, -1), 0, -2, (1, 0, -1), 1),
+    2: ((1, -1, 2), 0, -2, (1, -1, 0), 1),
 }
 
 
@@ -85,7 +85,9 @@ class TWMDualSolver:
     EllipticTails of `alg`; the leading term (order -1) is the classical Jacobi elliptic solution,
     and order k contains the corrections of relative order k + 1 (the first-order solution is
     order 0). Orders are counted by `pe`: strong modes -1, weak mode 0, λ = L_Y^(-1/2) 1.
+    The recursion takes the functions of u from `alg.space` (SHGSolver: hyperbolic functions).
     """
+    _target, _sn = _TARGET, _s
 
     def __init__(self, weak='p'):
         w = self.weak = _MODES[weak]
@@ -100,6 +102,9 @@ class TWMDualSolver:
         self.X = strong[0]
         self.alg = EllipticAlgebra(_NOPS, lx, ly, ln, eps)
         orders = {_OPS[k]: -1 for k in strong}
+        self._start(orders)
+
+    def _start(self, orders):
         self.pe = self.expansion = EllipticExpansion(self.alg, orders)
         self._sols = {}
         self._data = {}
@@ -113,25 +118,32 @@ class TWMDualSolver:
     def _coefficient(self, P, key, p):
         """λ^p coefficient of the key in P."""
         t = P.table.get(key)
-        return R.zero if t is None else self.alg.series(t).get(p, R.zero)
+        zero = self.alg.space.R.zero
+        return zero if t is None else self.alg.series(t).get(p, zero)
 
     # --------------------------------------------------------------------------------------
+    def _strong_lead(self, t):
+        """Classical solution F(u) of a strong field a F(u)."""
+        return _c if t == self.X else _d
+
     def _target_data(self, t):
         if t in self._data:
             return self._data[t]
-        alg = self.alg
-        coeffs, const, kappa, partner = _TARGET[t]
+        alg, space = self.alg, self.alg.space
+        R, red, mul = space.R, space.red, space.mul
+        coeffs, const, kappa, partner, rate = self._target[t]
+        rate = -rate * R.gens[-1]
         if t == self.weak:
-            T, F, pF = _mono(partner), -_j * _s, 1
+            T, F, pF = _mono(partner), rate * self._sn, 1
         else:
-            T, F, pF = _OPS[t], (_c if t == self.X else _d), 0
+            T, F, pF = _OPS[t], self._strong_lead(t), 0
         TP = PF.from_val(T)
         (nt,) = (TP.adjoint() * TP).table.values()
         NT = alg.to_ls(nt, alg._lo(nt))
         (pNT, NTc), = NT.items()
         if any(NTc.degrees()):
             raise RuntimeError('leading normalization depends on the weak number operator')
-        c_ls = ls_add({0: R(const)}, *[ls_scale(Nm, R(w)) for w, Nm in zip(coeffs, alg.N) if w])
+        c_ls = ls_add({0: R(const)}, *[ls_scale(Nm, R(w), space=space) for w, Nm in zip(coeffs, alg.N) if w])
         assert 2 + 2 * pF + pNT == 0 and min(c_ls) == -2
         F2, aF2 = mul(F, F), mul(F, conj(F))
         # variational potentials of P, Q = g ± J[g]: λ²(c + 2κ|F|²N_T ± κF²N_T)
@@ -142,7 +154,7 @@ class TWMDualSolver:
                    VP=red(alpha + gamma), VQ=red(alpha - gamma),
                    lead=self._term(T, {pF: F}),
                    B0=self._term(_OPS[t], {0: R.one}),      # a(0) = a
-                   B1=self._term(_mono(partner), {1: -_j}),  # a'(0) = -iλ partner (u units)
+                   B1=self._term(_mono(partner), {1: rate}),  # a'(0) = -iλ r partner (u units)
                    jkey={})
         self._data[t] = dat
         return dat
@@ -155,7 +167,7 @@ class TWMDualSolver:
         """
         pNT, inv = dat['NT']
         Y = self.expansion.truncate(dat['TT'] * P.adjoint(), k + pNT)
-        return Y.apply(lambda tl: self.alg.map(tl, lambda f: ls_scale(f, inv, -pNT)))
+        return Y.apply(lambda tl: self.alg.map(tl, lambda f: ls_scale(f, inv, -pNT, self.alg.space)))
 
     def _jkey(self, dat, key):
         """The key paired with `key` by J."""
@@ -171,12 +183,13 @@ class TWMDualSolver:
             rhs = linear.pf() + dat['kappa'] * cubic.pf()
         else:
             rhs = linear[order - 2] + dat['kappa'] * cubic[order - 2]
-        return rhs.apply(lambda tl: self.alg.map(tl, lambda f: ls_scale(f, R.one, 2)))
+        return rhs.apply(lambda tl: self.alg.map(tl, lambda f: ls_scale(f, 1, 2, self.alg.space)))
 
     def residual(self, target, A, cap):
         """Residual of the field equation in u units through order cap."""
         A = self.pe.expand_pf(A, cap, with_order=True)
         rhs = self._rhs(self._target_data(_MODES[target]), A)
+        diff_u = self.alg.space.diff_u
         d2 = A.pf().apply(lambda tl: self.alg.map(tl, lambda f: ls_map(f, lambda r: diff_u(diff_u(r)))))
         return self.expansion.truncate(d2 - rhs, A.order)
 
@@ -186,7 +199,8 @@ class TWMDualSolver:
         independent Lamé equations with the potentials V_P, V_Q; each pair {K, J(K)} is solved
         once, at a representative key K: g_K = (P + Q)_K / 2 and g_J(K) = J[(P - Q)_K / 2].
         """
-        dat = self._target_data(t)
+        dat, space = self._target_data(t), self.alg.space
+        red, solve_lame = space.red, space.solve_lame
         # With the kth correction set to zero, the second derivative has no
         # kth term. Only the RHS at k contributes to the source.
         src = self._rhs(dat, self.sol_opf(t, k - 1).with_order(k), k)

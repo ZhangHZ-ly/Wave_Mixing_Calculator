@@ -9,10 +9,10 @@ Layered architecture (in ascending order of abstraction, descending order of pri
 3. parametric_multimode:
    Multimode processors, solvers (TWM, FWM), differential equations (dsolve_pm), and algebraic wrappers;
    its numeric subpackage (loaded on first use) evolves Fock and coherent inputs exactly.
-4. jacobi, twm_dual_stimulated:
-   The jacobi package provides Jacobi functions, a Lamé solver and expansion of shifted PF
-   coefficients. twm_dual_stimulated applies them to single-mode three-wave mixing with two
-   strong inputs.
+4. jacobi, twm_dual_stimulated, shg:
+   The jacobi package provides Jacobi functions and the expansion of shifted PF coefficients;
+   dsolve_lame solves the Lamé equations in Jacobi or hyperbolic functions. twm_dual_stimulated applies them to single-mode three-wave mixing with two
+   strong inputs, and shg to second-harmonic generation.
 5. opo, schwinger:
    opo: adjoint Lindbladian on normally ordered symbols and the single-pair OPO steady state in 1/N_th;
    schwinger: collective spins as two-mode boson expressions and states.
@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     )
     from .jacobi import jacobi_sn, jacobi_cn, jacobi_dn, jacobi_epsilon
     from .twm_dual_stimulated import TWMDualSolver, exact_fock_apply
+    from .shg import SHGSolver, exact_shg_apply
     from .opo import AdjointLindblad, stationary_moments, OPO
     from .schwinger import Schwinger
 
@@ -96,6 +97,7 @@ _PRIORITY_MODULES: List[str] = [
     'cas_qwm.parametric_multimode',
     'cas_qwm.jacobi',
     'cas_qwm.twm_dual_stimulated',
+    'cas_qwm.shg',
     'cas_qwm.opo',
     'cas_qwm.schwinger',
 ]
@@ -106,6 +108,7 @@ _SUBMODULES: Dict[str, str] = {
     'parametric_multimode': 'cas_qwm.parametric_multimode',
     'jacobi': 'cas_qwm.jacobi',
     'twm_dual_stimulated': 'cas_qwm.twm_dual_stimulated',
+    'shg': 'cas_qwm.shg',
     'opo': 'cas_qwm.opo',
     'schwinger': 'cas_qwm.schwinger',
 }
@@ -174,6 +177,10 @@ _MODULE_EXPORTS: Dict[str, List[str]] = {
         'TWMDualSolver',
         'exact_fock_apply',
     ],
+    'cas_qwm.shg': [
+        'SHGSolver',
+        'exact_shg_apply',
+    ],
     'cas_qwm.opo': [
         'AdjointLindblad',
         'stationary_moments',
@@ -198,6 +205,7 @@ __all__: List[str] = [
     'parametric_multimode',
     'jacobi',
     'twm_dual_stimulated',
+    'shg',
     'opo',
     'schwinger',
 ]
